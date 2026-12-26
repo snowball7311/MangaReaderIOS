@@ -133,6 +133,7 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
 
     private static let accessTokenAccount = "google_access_token"
     private static let refreshTokenAccount = "google_refresh_token"
+    private static let expiresAtAccount = "google_access_token_expires_at"
 
     public init(
         configuration: GoogleAuthConfiguration,
@@ -164,7 +165,9 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
             URLQueryItem(name: "client_id", value: configuration.clientID),
             URLQueryItem(name: "redirect_uri", value: configuration.redirectURI),
             URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "scope", value: "openid email profile"),
+            URLQueryItem(name: "scope", value: "openid email profile https://www.googleapis.com/auth/drive.appdata"),
+            URLQueryItem(name: "access_type", value: "offline"),
+            URLQueryItem(name: "prompt", value: "consent"),
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state)
@@ -230,6 +233,44 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
     public func signOut() {
         tokenStore.delete(account: Self.accessTokenAccount)
         tokenStore.delete(account: Self.refreshTokenAccount)
+        tokenStore.delete(account: Self.expiresAtAccount)
+    }
+
+    public func validAccessToken() async -> String? {
+        if let token = tokenStore.load(account: Self.accessTokenAccount),
+           let expRaw = tokenStore.load(account: Self.expiresAtAccount),
+           let expTs = Double(expRaw),
+           Date() < Date(timeIntervalSince1970: expTs) {
+            return token
+        }
+        guard let refreshToken = tokenStore.load(account: Self.refreshTokenAccount) else {
+            return nil
+        }
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        let params = [
+            "client_id": configuration.clientID,
+            "grant_type": "refresh_token",
+            "refresh_token": refreshToken
+        ]
+        request.httpBody = params
+            .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0.value)" }
+            .joined(separator: "&")
+            .data(using: .utf8)
+        struct RefreshResponse: Decodable {
+            let access_token: String
+            let expires_in: Int?
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(RefreshResponse.self, from: data)
+        else { return nil }
+        try? tokenStore.save(decoded.access_token, account: Self.accessTokenAccount)
+        let expiresAt = Date().addingTimeInterval(TimeInterval(max(60, (decoded.expires_in ?? 3600) - 60)))
+        try? tokenStore.save(String(expiresAt.timeIntervalSince1970), account: Self.expiresAtAccount)
+        return decoded.access_token
     }
 
     public func currentAccessToken() -> String? {
@@ -262,11 +303,16 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
         struct TokenResponse: Decodable {
             let access_token: String
             let refresh_token: String?
+            let expires_in: Int?
         }
         let decoded = try JSONDecoder().decode(TokenResponse.self, from: data)
         try tokenStore.save(decoded.access_token, account: Self.accessTokenAccount)
         if let refresh = decoded.refresh_token {
             try tokenStore.save(refresh, account: Self.refreshTokenAccount)
+        }
+        if let expiresIn = decoded.expires_in {
+            let expiresAt = Date().addingTimeInterval(TimeInterval(max(60, expiresIn - 60)))
+            try tokenStore.save(String(expiresAt.timeIntervalSince1970), account: Self.expiresAtAccount)
         }
         return decoded.access_token
     }
