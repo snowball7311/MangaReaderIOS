@@ -5,22 +5,17 @@ import GRDB
 // MARK: - Date Codec (ISO-8601 UTC)
 
 enum ISO8601Codec {
-    private static let formatterWithFractional: ISO8601DateFormatter = {
+    private static func makeFormatter(fractional: Bool) -> ISO8601DateFormatter {
         let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        f.formatOptions = fractional
+            ? [.withInternetDateTime, .withFractionalSeconds]
+            : [.withInternetDateTime]
         f.timeZone = TimeZone(secondsFromGMT: 0)
         return f
-    }()
-
-    private static let formatterStandard: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f
-    }()
+    }
 
     static func string(from date: Date) -> String {
-        formatterWithFractional.string(from: date)
+        makeFormatter(fractional: true).string(from: date)
     }
 
     static func optionalString(from date: Date?) -> String? {
@@ -28,8 +23,8 @@ enum ISO8601Codec {
     }
 
     static func date(from string: String) -> Date {
-        formatterWithFractional.date(from: string)
-            ?? formatterStandard.date(from: string)
+        makeFormatter(fractional: true).date(from: string)
+            ?? makeFormatter(fractional: false).date(from: string)
             ?? Date(timeIntervalSince1970: 0)
     }
 
