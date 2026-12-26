@@ -1,0 +1,95 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+  PROJECT_FILE: MangaReader.xcodeproj
+  APP_SCHEME: MangaReaderApp
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA (Release)
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & Swift
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Configure Local.xcconfig
+        env:
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_REVERSED_CLIENT_ID: ${{ secrets.GOOGLE_REVERSED_CLIENT_ID }}
+        run: |
+          if [ -n "$GOOGLE_CLIENT_ID" ] && [ -n "$GOOGLE_REVERSED_CLIENT_ID" ]; then
+            cat > Config/Local.xcconfig <<EOF
+          GOOGLE_CLIENT_ID = ${GOOGLE_CLIENT_ID}
+          GOOGLE_REVERSED_CLIENT_ID = ${GOOGLE_REVERSED_CLIENT_ID}
+          EOF
+            echo "Local.xcconfig generado desde GitHub Secrets."
+          else
+            echo "::warning::Faltan GOOGLE_CLIENT_ID / GOOGLE_REVERSED_CLIENT_ID en GitHub Secrets. Usando Local.xcconfig.example (Google Sign-In no va a funcionar en este IPA)."
+            cp Config/Local.xcconfig.example Config/Local.xcconfig
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve SPM dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "${PROJECT_FILE}" \
+            -scheme "${APP_SCHEME}"
+
+      - name: Build MangaReaderApp (Device, Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "${PROJECT_FILE}" \
+            -scheme "${APP_SCHEME}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Package IPA
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MangaReader.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "No se encontró $APP_PATH"
+            exit 1
+          fi
+          rm -rf build/ipa_staging build/MangaReader.ipa
+          mkdir -p build/ipa_staging/Payload
+          cp -R "$APP_PATH" build/ipa_staging/Payload/
+          cd build/ipa_staging
+          zip -qr ../MangaReader.ipa Payload
+          ls -lh ../MangaReader.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangaReader-ipa
+          path: build/MangaReader.ipa
+          if-no-files-found: error
