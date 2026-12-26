@@ -119,9 +119,40 @@ public struct SettingsView: View {
                     ))
                 }
 
+                Section("Sincronización en la nube") {
+                    if appState.currentProfile?.provider == .google {
+                        if let lastSync = appState.lastSyncDate {
+                            LabeledContent("Última sincronización", value: lastSync.formatted(date: .abbreviated, time: .shortened))
+                        } else {
+                            LabeledContent("Estado", value: appState.hasPendingSync ? "Pendiente (sin conexión)" : "Sin sincronizar aún")
+                        }
+                        if let status = appState.lastSyncStatusMessage, !status.isEmpty {
+                            Text(status)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button {
+                            Task { await appState.syncWithGoogleDrive(force: true) }
+                        } label: {
+                            HStack {
+                                if appState.isSyncing {
+                                    ProgressView()
+                                        .padding(.trailing, 4)
+                                }
+                                Text(appState.isSyncing ? "Sincronizando..." : "Sincronizar ahora")
+                            }
+                        }
+                        .disabled(appState.isSyncing)
+                    } else {
+                        Text("Iniciá sesión con Google para sincronizar estadísticas, progreso e historial con la app de Windows mediante Google Drive (appDataFolder).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Privacidad y almacenamiento") {
                     LabeledContent("Cifrado SQLite", value: "Protección de archivo iOS (SQLCipher pendiente)")
-                    LabeledContent("Sincronización en la nube", value: "Opcional (desactivada offline-first)")
+                    LabeledContent("Almacenamiento de sesión", value: "iOS Keychain")
                 }
             }
             .navigationTitle("Configuración")

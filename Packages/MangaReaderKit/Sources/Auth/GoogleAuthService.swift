@@ -247,6 +247,21 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
         tokenStore.delete(account: Self.expiresAtAccount)
     }
 
+    public func hasPersistedSession() -> Bool {
+        if let refresh = tokenStore.load(account: Self.refreshTokenAccount), !refresh.isEmpty {
+            return true
+        }
+        if let access = tokenStore.load(account: Self.accessTokenAccount), !access.isEmpty {
+            return true
+        }
+        return false
+    }
+
+    public func refreshUserProfile() async -> GoogleAuthResult? {
+        guard let token = await validAccessToken() else { return nil }
+        return try? await fetchUserProfile(accessToken: token)
+    }
+
     public func validAccessToken() async -> String? {
         if let token = tokenStore.load(account: Self.accessTokenAccount),
            let expRaw = tokenStore.load(account: Self.expiresAtAccount),
@@ -254,7 +269,9 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
            Date() < Date(timeIntervalSince1970: expTs) {
             return token
         }
-        guard let refreshToken = tokenStore.load(account: Self.refreshTokenAccount) else {
+        guard let refreshToken = tokenStore.load(account: Self.refreshTokenAccount),
+              !refreshToken.isEmpty
+        else {
             return nil
         }
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
@@ -271,6 +288,7 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
             .data(using: .utf8)
         struct RefreshResponse: Decodable {
             let access_token: String
+            let refresh_token: String?
             let expires_in: Int?
         }
         guard let (data, response) = try? await URLSession.shared.data(for: request),
@@ -279,6 +297,9 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
               let decoded = try? JSONDecoder().decode(RefreshResponse.self, from: data)
         else { return nil }
         try? tokenStore.save(decoded.access_token, account: Self.accessTokenAccount)
+        if let newRefresh = decoded.refresh_token, !newRefresh.isEmpty {
+            try? tokenStore.save(newRefresh, account: Self.refreshTokenAccount)
+        }
         let expiresAt = Date().addingTimeInterval(TimeInterval(max(60, (decoded.expires_in ?? 3600) - 60)))
         try? tokenStore.save(String(expiresAt.timeIntervalSince1970), account: Self.expiresAtAccount)
         return decoded.access_token

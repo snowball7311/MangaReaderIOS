@@ -269,6 +269,15 @@ public struct StatsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await appState.refreshAll()
+            if appState.currentProfile?.provider == .google {
+                await appState.syncWithGoogleDrive(force: false)
+            }
+        }
+        .refreshable {
+            if appState.currentProfile?.provider == .google {
+                await appState.syncWithGoogleDrive(force: true)
+            }
+            await appState.refreshAll()
         }
     }
 

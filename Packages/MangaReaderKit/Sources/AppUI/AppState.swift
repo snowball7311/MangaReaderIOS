@@ -215,6 +215,10 @@ public final class AppState {
     // UI Status
     public var isLoading: Bool = false
     public var isImporting: Bool = false
+    public var isSyncing: Bool = false
+    public var hasPendingSync: Bool = false
+    public var lastSyncDate: Date? = nil
+    public var lastSyncStatusMessage: String? = nil
     public var lastImportReport: ImportBatchReport?
     public var errorAlertMessage: String?
 
@@ -253,10 +257,34 @@ public final class AppState {
         do {
             let manager = try ProfileDatabaseManager(rootDirectoryURL: storageRootURL)
             self.dbManager = manager
-            let (profile, pool) = try await manager.switchToGuestProfile()
-            await attachActiveDatabase(profile: profile, pool: pool)
-            _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
-            await refreshAll()
+
+            var restoredGoogle: (profile: UserProfile, pool: DatabasePool)? = nil
+            if let authService, authService.hasPersistedSession() {
+                let profiles = (try? await manager.profileRegistry.fetchAll()) ?? []
+                if let lastGoogle = profiles
+                    .filter({ $0.provider == .google })
+                    .sorted(by: { $0.lastUsedAtUtc > $1.lastUsedAtUtc })
+                    .first {
+                    if let pool = try? await manager.openProfile(lastGoogle) {
+                        restoredGoogle = (lastGoogle, pool)
+                    }
+                }
+            }
+
+            if let restoredGoogle {
+                await attachActiveDatabase(profile: restoredGoogle.profile, pool: restoredGoogle.pool)
+                _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
+                await refreshAll()
+                Task { [weak self] in
+                    await self?.refreshGoogleAvatarIfNeeded()
+                    await self?.syncWithGoogleDrive(force: true)
+                }
+            } else {
+                let (profile, pool) = try await manager.switchToGuestProfile()
+                await attachActiveDatabase(profile: profile, pool: pool)
+                _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
+                await refreshAll()
+            }
         } catch {
             await LocalErrorLogger.shared.log("Bootstrap falló: \(error.localizedDescription)", context: "AppState")
             errorAlertMessage = "No se pudo inicializar la base de datos: \(error.localizedDescription)"
@@ -353,9 +381,17 @@ public final class AppState {
 
     public func closeReader() {
         activityMonitor.stop(reason: .closed)
-        activeReaderVolume = nil
-        activeReaderOpeningCover = nil
-        Task { await refreshAll() }
+        withAnimation(.easeOut(duration: 0.24)) {
+            activeReaderVolume = nil
+            activeReaderOpeningCover = nil
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshAll()
+            if self.currentProfile?.provider == .google {
+                await self.syncWithGoogleDrive(force: true)
+            }
+        }
     }
 
     // MARK: Preferences
@@ -396,8 +432,16 @@ public final class AppState {
         switch phase {
         case .inactive, .background:
             activityMonitor.stop(reason: .closed)
+            if currentProfile?.provider == .google {
+                hasPendingSync = true
+            }
         case .active:
             activityMonitor.registerUserInteraction()
+            if currentProfile?.provider == .google {
+                Task { [weak self] in
+                    await self?.syncWithGoogleDrive(force: false)
+                }
+            }
         @unknown default:
             break
         }
@@ -439,7 +483,11 @@ public final class AppState {
                 avatarPath: nil
             )
             await attachActiveDatabase(profile: profile, pool: pool)
+            if let avatarURL = result.avatarURL {
+                await downloadAndCacheGoogleAvatar(from: avatarURL, for: profile)
+            }
             await refreshAll()
+            await syncWithGoogleDrive(force: true)
         } catch {
             await LocalErrorLogger.shared.log("Google Sign-In error: \(error.localizedDescription)", context: "Auth")
             errorAlertMessage = error.localizedDescription
@@ -451,6 +499,9 @@ public final class AppState {
         activityMonitor.stop(reason: .signedOut)
         authService?.signOut()
         coverCache.clear()
+        lastSyncDate = nil
+        lastSyncStatusMessage = nil
+        hasPendingSync = false
         do {
             let (profile, pool) = try await dbManager.switchToGuestProfile()
             await attachActiveDatabase(profile: profile, pool: pool)
@@ -458,6 +509,391 @@ public final class AppState {
         } catch {
             errorAlertMessage = "No se pudo volver al perfil Invitado: \(error.localizedDescription)"
         }
+    }
+
+    // MARK: - Google Avatar Cache
+
+    private func refreshGoogleAvatarIfNeeded() async {
+        guard let profile = currentProfile, profile.provider == .google, let authService else { return }
+        if let existing = profile.avatarPath, FileManager.default.fileExists(atPath: existing) {
+            return
+        }
+        guard let info = await authService.refreshUserProfile(), let url = info.avatarURL else { return }
+        await downloadAndCacheGoogleAvatar(from: url, for: profile)
+    }
+
+    private func downloadAndCacheGoogleAvatar(from url: URL, for profile: UserProfile) async {
+        guard let dbManager else { return }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode),
+                  !data.isEmpty,
+                  UIImage(data: data) != nil
+            else { return }
+
+            let avatarsDir = storageRootURL
+                .appendingPathComponent("profiles", isDirectory: true)
+                .appendingPathComponent(profile.storageFolderName, isDirectory: true)
+            try FileManager.default.createDirectory(at: avatarsDir, withIntermediateDirectories: true)
+            let targetURL = avatarsDir.appendingPathComponent("google_avatar.jpg")
+            try data.write(to: targetURL, options: [.atomic])
+
+            var updated = profile
+            updated.avatarPath = targetURL.path
+            updated.lastUsedAtUtc = Date()
+            try await dbManager.profileRegistry.upsert(updated)
+            if currentProfile?.id == updated.id {
+                currentProfile = updated
+            }
+        } catch {
+            await LocalErrorLogger.shared.log("No se pudo cachear la foto de Google: \(error.localizedDescription)", context: "Avatar")
+        }
+    }
+
+    // MARK: - Cross-Platform Google Drive appDataFolder Sync
+
+    private static let deviceIdDefaultsKey = "mangareader.deviceId"
+
+    private func localDeviceId() -> String {
+        if let existing = UserDefaults.standard.string(forKey: Self.deviceIdDefaultsKey), !existing.isEmpty {
+            return existing
+        }
+        let generated = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(generated, forKey: Self.deviceIdDefaultsKey)
+        return generated
+    }
+
+    public func syncWithGoogleDrive(force: Bool = false) async {
+        guard !isSyncing,
+              let profile = currentProfile,
+              profile.provider == .google,
+              let authService,
+              let dbManager,
+              let pool = await dbManager.currentDatabase()
+        else { return }
+
+        if !force && !hasPendingSync, let last = lastSyncDate, Date().timeIntervalSince(last) < 120 {
+            return
+        }
+
+        isSyncing = true
+        defer { isSyncing = false }
+
+        let deviceId = localDeviceId()
+        let service = GoogleDriveSyncService(
+            accessTokenProvider: { await authService.validAccessToken() },
+            localSnapshotProvider: {
+                try await Self.buildSyncSnapshot(from: pool, deviceId: deviceId)
+            },
+            applyMergedSnapshot: { merged in
+                try await Self.applyMergedSnapshot(merged, to: pool)
+            }
+        )
+
+        do {
+            try await service.syncNow()
+            lastSyncDate = Date()
+            hasPendingSync = false
+            lastSyncStatusMessage = "Sincronizado con Google Drive."
+            await refreshAll()
+        } catch {
+            hasPendingSync = true
+            lastSyncStatusMessage = "Sin conexión o error al sincronizar; se reintentará automáticamente."
+            await LocalErrorLogger.shared.log("Sync error: \(error.localizedDescription)", context: "Sync")
+        }
+    }
+
+    private static func buildSyncSnapshot(from pool: DatabasePool, deviceId: String) async throws -> SyncPayloadV1 {
+        try await pool.read { db in
+            let colRows = try Row.fetchAll(db, sql: "SELECT * FROM Collections")
+            let collections: [SyncCollectionDTO] = colRows.compactMap { row in
+                guard let idStr: String = row["id"], let id = UUID(uuidString: idStr) else { return nil }
+                let item = CollectionItem(
+                    id: id,
+                    name: row["name"] ?? "",
+                    description: row["description"],
+                    parentCollectionId: (row["parentCollectionId"] as String?).flatMap(UUID.init(uuidString:)),
+                    createdAtUtc: parseISODate(row["createdAtUtc"]) ?? Date(),
+                    sync: SyncMetadata(
+                        updatedAtUtc: parseISODate(row["updatedAtUtc"]) ?? Date(),
+                        deletedAtUtc: parseISODate(row["deletedAtUtc"]),
+                        lastModifiedByDeviceId: row["lastModifiedByDeviceId"] ?? deviceId,
+                        syncVersion: row["syncVersion"] ?? 1
+                    )
+                )
+                return SyncCollectionDTO(from: item)
+            }
+
+            let seriesRows = try Row.fetchAll(db, sql: "SELECT * FROM Series")
+            let series: [SyncSeriesDTO] = seriesRows.compactMap { row in
+                guard let idStr: String = row["id"], let id = UUID(uuidString: idStr) else { return nil }
+                let dir = ReadingDirection(rawValue: row["defaultDirection"] ?? "RTL") ?? .rtl
+                let item = Series(
+                    id: id,
+                    title: row["title"] ?? "",
+                    collectionId: (row["collectionId"] as String?).flatMap(UUID.init(uuidString:)),
+                    defaultDirection: dir,
+                    createdAtUtc: parseISODate(row["createdAtUtc"]) ?? Date(),
+                    sync: SyncMetadata(
+                        updatedAtUtc: parseISODate(row["updatedAtUtc"]) ?? Date(),
+                        deletedAtUtc: parseISODate(row["deletedAtUtc"]),
+                        lastModifiedByDeviceId: row["lastModifiedByDeviceId"] ?? deviceId,
+                        syncVersion: row["syncVersion"] ?? 1
+                    )
+                )
+                return SyncSeriesDTO(from: item)
+            }
+
+            let volumeRows = try Row.fetchAll(db, sql: "SELECT * FROM Volumes")
+            var hashByVolumeId: [String: String] = [:]
+            let volumes: [SyncVolumeDTO] = volumeRows.compactMap { row in
+                guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
+                      let sStr: String = row["seriesId"], let sId = UUID(uuidString: sStr) else { return nil }
+                let fileHash = ((row["fileHash"] as String?) ?? "").lowercased()
+                hashByVolumeId[idStr.lowercased()] = fileHash
+                let item = Volume(
+                    id: id,
+                    seriesId: sId,
+                    title: row["title"] ?? "",
+                    displayOrder: row["displayOrder"] ?? 0,
+                    volumeLabel: row["volumeLabel"],
+                    fileHash: fileHash,
+                    format: DocumentFormat(rawValue: row["format"] ?? "UNKNOWN") ?? .unknown,
+                    pageCount: row["pageCount"] ?? 0,
+                    needsOrderReview: row["needsOrderReview"] ?? false,
+                    isMissing: row["isMissing"] ?? false,
+                    sync: SyncMetadata(
+                        updatedAtUtc: parseISODate(row["updatedAtUtc"]) ?? Date(),
+                        deletedAtUtc: parseISODate(row["deletedAtUtc"]),
+                        lastModifiedByDeviceId: row["lastModifiedByDeviceId"] ?? deviceId,
+                        syncVersion: row["syncVersion"] ?? 1
+                    )
+                )
+                return SyncVolumeDTO(from: item)
+            }
+
+            let progressRows = try Row.fetchAll(db, sql: "SELECT * FROM ReadingProgress")
+            let progress: [SyncReadingProgressDTO] = progressRows.compactMap { row in
+                guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
+                      let vStr: String = row["volumeId"], let vId = UUID(uuidString: vStr) else { return nil }
+                let hash = hashByVolumeId[vStr.lowercased()] ?? ""
+                let item = ReadingProgress(
+                    id: id,
+                    volumeId: vId,
+                    lastPageIndex: row["lastPageIndex"] ?? 0,
+                    highestPageReached: row["highestPageReached"] ?? 0,
+                    totalPages: row["totalPages"] ?? 0,
+                    completionPercent: row["completionPercent"] ?? 0,
+                    isStarted: row["isStarted"] ?? false,
+                    firstValidReadAtUtc: parseISODate(row["firstValidReadAtUtc"]),
+                    lastReadAtUtc: parseISODate(row["lastReadAtUtc"]),
+                    sync: SyncMetadata(
+                        updatedAtUtc: parseISODate(row["updatedAtUtc"]) ?? Date(),
+                        deletedAtUtc: parseISODate(row["deletedAtUtc"]),
+                        lastModifiedByDeviceId: row["lastModifiedByDeviceId"] ?? deviceId,
+                        syncVersion: row["syncVersion"] ?? 1
+                    )
+                )
+                return SyncReadingProgressDTO(from: item, fileHash: hash)
+            }
+
+            let sessionRows = try Row.fetchAll(db, sql: "SELECT * FROM ReadingSessions")
+            let sessions: [SyncReadingSessionDTO] = sessionRows.compactMap { row in
+                guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
+                      let vStr: String = row["volumeId"], let vId = UUID(uuidString: vStr) else { return nil }
+                let hash = hashByVolumeId[vStr.lowercased()] ?? ""
+                let item = ReadingSession(
+                    id: id,
+                    volumeId: vId,
+                    startedAtUtc: parseISODate(row["startedAtUtc"]) ?? Date(),
+                    lastHeartbeatUtc: parseISODate(row["lastHeartbeatUtc"]) ?? Date(),
+                    endedAtUtc: parseISODate(row["endedAtUtc"]),
+                    activeSeconds: row["activeSeconds"] ?? 0,
+                    endReason: SessionEndReason(rawValue: row["endReason"] ?? "Closed") ?? .closed
+                )
+                return SyncReadingSessionDTO(from: item, fileHash: hash)
+            }
+
+            return SyncPayloadV1(
+                schemaVersion: 1,
+                deviceId: deviceId,
+                generatedAtUtc: Date(),
+                collections: collections,
+                series: series,
+                volumes: volumes,
+                progress: progress,
+                sessions: sessions
+            )
+        }
+    }
+
+    private static func applyMergedSnapshot(_ merged: SyncPayloadV1, to pool: DatabasePool) async throws {
+        try await pool.write { db in
+            for c in merged.collections {
+                try db.execute(sql: """
+                    INSERT INTO Collections (id, name, description, parentCollectionId, createdAtUtc, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        description = excluded.description,
+                        parentCollectionId = excluded.parentCollectionId,
+                        updatedAtUtc = excluded.updatedAtUtc,
+                        deletedAtUtc = excluded.deletedAtUtc,
+                        lastModifiedByDeviceId = excluded.lastModifiedByDeviceId,
+                        syncVersion = excluded.syncVersion
+                    WHERE excluded.updatedAtUtc >= Collections.updatedAtUtc
+                    """,
+                    arguments: [
+                        c.id.lowercased(), c.name, c.description, c.parentCollectionId?.lowercased(),
+                        formatISODate(c.createdAtUtc), formatISODate(c.updatedAtUtc),
+                        c.deletedAtUtc.map(formatISODate), c.lastModifiedByDeviceId, c.syncVersion
+                    ]
+                )
+            }
+
+            for s in merged.series {
+                try db.execute(sql: """
+                    INSERT INTO Series (id, title, collectionId, defaultDirection, createdAtUtc, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        collectionId = excluded.collectionId,
+                        defaultDirection = excluded.defaultDirection,
+                        updatedAtUtc = excluded.updatedAtUtc,
+                        deletedAtUtc = excluded.deletedAtUtc,
+                        lastModifiedByDeviceId = excluded.lastModifiedByDeviceId,
+                        syncVersion = excluded.syncVersion
+                    WHERE excluded.updatedAtUtc >= Series.updatedAtUtc
+                    """,
+                    arguments: [
+                        s.id.lowercased(), s.title, s.collectionId?.lowercased(), s.defaultDirection,
+                        formatISODate(s.createdAtUtc), formatISODate(s.updatedAtUtc),
+                        s.deletedAtUtc.map(formatISODate), s.lastModifiedByDeviceId, s.syncVersion
+                    ]
+                )
+            }
+
+            var volumeIdByHash: [String: String] = [:]
+            var volumeIdByRemoteId: [String: String] = [:]
+            let existingVols = try Row.fetchAll(db, sql: "SELECT id, fileHash FROM Volumes")
+            for row in existingVols {
+                if let id: String = row["id"] {
+                    let h = ((row["fileHash"] as String?) ?? "").lowercased()
+                    volumeIdByRemoteId[id.lowercased()] = id
+                    if !h.isEmpty { volumeIdByHash[h] = id }
+                }
+            }
+
+            for v in merged.volumes {
+                let hashKey = v.fileHash.lowercased()
+                let targetId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[v.id.lowercased()]
+                if let existingId = targetId {
+                    try db.execute(sql: """
+                        UPDATE Volumes SET
+                            title = ?, displayOrder = ?, volumeLabel = ?, format = ?, pageCount = ?,
+                            needsOrderReview = ?, updatedAtUtc = ?, deletedAtUtc = ?,
+                            lastModifiedByDeviceId = ?, syncVersion = ?
+                        WHERE id = ? AND updatedAtUtc <= ?
+                        """,
+                        arguments: [
+                            v.title, v.displayOrder, v.volumeLabel, v.format, v.pageCount,
+                            v.needsOrderReview, formatISODate(v.updatedAtUtc),
+                            v.deletedAtUtc.map(formatISODate), v.lastModifiedByDeviceId, v.syncVersion,
+                            existingId, formatISODate(v.updatedAtUtc)
+                        ]
+                    )
+                    volumeIdByRemoteId[v.id.lowercased()] = existingId
+                    if !hashKey.isEmpty { volumeIdByHash[hashKey] = existingId }
+                } else {
+                    let newId = v.id.lowercased()
+                    try db.execute(sql: """
+                        INSERT INTO Volumes (id, seriesId, title, displayOrder, volumeLabel, fileHash, format, pageCount, needsOrderReview, isMissing, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                        """,
+                        arguments: [
+                            newId, v.seriesId.lowercased(), v.title, v.displayOrder, v.volumeLabel,
+                            hashKey, v.format, v.pageCount, v.needsOrderReview,
+                            formatISODate(v.updatedAtUtc), v.deletedAtUtc.map(formatISODate),
+                            v.lastModifiedByDeviceId, v.syncVersion
+                        ]
+                    )
+                    volumeIdByRemoteId[v.id.lowercased()] = newId
+                    if !hashKey.isEmpty { volumeIdByHash[hashKey] = newId }
+                }
+            }
+
+            for p in merged.progress {
+                let hashKey = p.fileHash.lowercased()
+                guard let localVolId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[p.volumeId.lowercased()] else {
+                    continue
+                }
+                try db.execute(sql: """
+                    INSERT INTO ReadingProgress (id, volumeId, lastPageIndex, highestPageReached, totalPages, completionPercent, isStarted, firstValidReadAtUtc, lastReadAtUtc, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(volumeId) DO UPDATE SET
+                        lastPageIndex = excluded.lastPageIndex,
+                        highestPageReached = MAX(ReadingProgress.highestPageReached, excluded.highestPageReached),
+                        totalPages = CASE WHEN excluded.totalPages > 0 THEN excluded.totalPages ELSE ReadingProgress.totalPages END,
+                        completionPercent = excluded.completionPercent,
+                        isStarted = CASE WHEN excluded.isStarted = 1 OR ReadingProgress.isStarted = 1 THEN 1 ELSE 0 END,
+                        firstValidReadAtUtc = COALESCE(ReadingProgress.firstValidReadAtUtc, excluded.firstValidReadAtUtc),
+                        lastReadAtUtc = excluded.lastReadAtUtc,
+                        updatedAtUtc = excluded.updatedAtUtc,
+                        deletedAtUtc = excluded.deletedAtUtc,
+                        lastModifiedByDeviceId = excluded.lastModifiedByDeviceId,
+                        syncVersion = excluded.syncVersion
+                    WHERE excluded.updatedAtUtc >= ReadingProgress.updatedAtUtc
+                    """,
+                    arguments: [
+                        p.id.lowercased(), localVolId, p.lastPageIndex, p.highestPageReached,
+                        p.totalPages, p.completionPercent, p.isStarted,
+                        p.firstValidReadAtUtc.map(formatISODate), p.lastReadAtUtc.map(formatISODate),
+                        formatISODate(p.updatedAtUtc), p.deletedAtUtc.map(formatISODate),
+                        p.lastModifiedByDeviceId, p.syncVersion
+                    ]
+                )
+            }
+
+            for sess in merged.sessions {
+                let hashKey = sess.fileHash.lowercased()
+                guard let localVolId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[sess.volumeId.lowercased()] else {
+                    continue
+                }
+                try db.execute(sql: """
+                    INSERT INTO ReadingSessions (id, volumeId, startedAtUtc, lastHeartbeatUtc, endedAtUtc, activeSeconds, endReason)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        lastHeartbeatUtc = excluded.lastHeartbeatUtc,
+                        endedAtUtc = COALESCE(excluded.endedAtUtc, ReadingSessions.endedAtUtc),
+                        activeSeconds = MAX(ReadingSessions.activeSeconds, excluded.activeSeconds),
+                        endReason = excluded.endReason
+                    WHERE excluded.activeSeconds >= ReadingSessions.activeSeconds
+                    """,
+                    arguments: [
+                        sess.id.lowercased(), localVolId,
+                        formatISODate(sess.startedAtUtc), formatISODate(sess.lastHeartbeatUtc),
+                        sess.endedAtUtc.map(formatISODate), sess.activeSeconds, sess.endReason
+                    ]
+                )
+            }
+        }
+    }
+
+    private static func formatISODate(_ date: Date) -> String {
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fmt.string(from: date)
+    }
+
+    private static func parseISODate(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fractional.date(from: raw) { return d }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: raw)
     }
 
     // MARK: Collections, Volumes & Import

@@ -12,58 +12,64 @@ public struct RootShellView: View {
     public var body: some View {
         @Bindable var state = appState
 
-        TabView(selection: Binding(
-            get: { appState.selectedTab },
-            set: { newTab in
-                if newTab == .home {
-                    appState.resetHomeAndSelect()
-                } else {
-                    appState.selectedTab = newTab
+        ZStack {
+            TabView(selection: Binding(
+                get: { appState.selectedTab },
+                set: { newTab in
+                    if newTab == .home {
+                        appState.resetHomeAndSelect()
+                    } else {
+                        appState.selectedTab = newTab
+                    }
                 }
-            }
-        )) {
-            Tab("Leyendo", systemImage: "book.fill", value: .home) {
-                NavigationStack(path: $state.homePath) {
-                    HomeView()
-                        .navigationDestination(for: HomeRoute.self) { route in
-                            switch route {
-                            case .profile: ProfileView()
-                            case .stats: StatsView()
+            )) {
+                Tab("Leyendo", systemImage: "book.fill", value: .home) {
+                    NavigationStack(path: $state.homePath) {
+                        HomeView()
+                            .navigationDestination(for: HomeRoute.self) { route in
+                                switch route {
+                                case .profile: ProfileView()
+                                case .stats: StatsView()
+                                }
                             }
-                        }
+                    }
+                }
+
+                Tab("Librería", systemImage: "square.stack.3d.up.fill", value: .library) {
+                    NavigationStack {
+                        LibraryView()
+                    }
+                }
+
+                Tab("Importar", systemImage: "square.and.arrow.down", value: .importFiles) {
+                    NavigationStack {
+                        ImportView()
+                    }
+                }
+
+                Tab("Ajustes", systemImage: "person.crop.circle", value: .settings) {
+                    NavigationStack {
+                        SettingsView()
+                    }
+                }
+
+                Tab("Buscar", systemImage: "magnifyingglass", value: .search, role: .search) {
+                    NavigationStack {
+                        SearchView()
+                    }
                 }
             }
+            .environment(appState)
 
-            Tab("Librería", systemImage: "square.stack.3d.up.fill", value: .library) {
-                NavigationStack {
-                    LibraryView()
-                }
-            }
-
-            Tab("Importar", systemImage: "square.and.arrow.down", value: .importFiles) {
-                NavigationStack {
-                    ImportView()
-                }
-            }
-
-            Tab("Ajustes", systemImage: "person.crop.circle", value: .settings) {
-                NavigationStack {
-                    SettingsView()
-                }
-            }
-
-            Tab("Buscar", systemImage: "magnifyingglass", value: .search, role: .search) {
-                NavigationStack {
-                    SearchView()
-                }
+            if let volume = appState.activeReaderVolume {
+                ReaderView(volume: volume, openingCover: appState.activeReaderOpeningCover)
+                    .environment(appState)
+                    .transition(.opacity)
+                    .zIndex(10)
             }
         }
-        .environment(appState)
+        .animation(.easeInOut(duration: 0.24), value: appState.activeReaderVolume?.id)
         .preferredColorScheme(appState.themeMode.colorScheme)
-        .fullScreenCover(item: $state.activeReaderVolume) { volume in
-            ReaderView(volume: volume, openingCover: appState.activeReaderOpeningCover)
-                .environment(appState)
-        }
         .alert(
             "Aviso",
             isPresented: Binding(

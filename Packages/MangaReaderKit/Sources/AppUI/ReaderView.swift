@@ -622,15 +622,12 @@ public struct ReaderView: View {
 
     private func dismissWithWarmFade() {
         flushProgressImmediately()
-        let duration = reduceMotion ? 0 : Double(appState.warmFilterFadeDurationMs) / 1000.0
-        withAnimation(.easeInOut(duration: duration)) {
+        let fadeMs = reduceMotion ? 0 : min(max(appState.warmFilterFadeDurationMs, 140), 260)
+        let duration = Double(fadeMs) / 1000.0
+        withAnimation(.easeOut(duration: duration)) {
             activeWarmOpacity = 0
+            dismissOffsetY = 0
         }
-        Task {
-            if duration > 0 {
-                try? await Task.sleep(for: .milliseconds(appState.warmFilterFadeDurationMs))
-            }
-            appState.closeReader()
-        }
+        appState.closeReader()
     }
 }
