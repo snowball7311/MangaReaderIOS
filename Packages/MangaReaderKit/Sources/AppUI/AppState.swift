@@ -298,7 +298,7 @@ public final class AppState {
     public func scanDropFolderIfNeeded() async {
         guard let importService else { return }
         await importService.ensureDropFolderExists()
-        let report = await importService.scanDropFolder(defaultDirection: defaultReadingDirection)
+        let report = await importService.scanDropFolder(defaultDirection: defaultDirection)
         let importedOrLinked = report.results.filter { !$0.isDuplicate && $0.possibleMatchMessage == nil }
         if !importedOrLinked.isEmpty {
             await refreshAll()
