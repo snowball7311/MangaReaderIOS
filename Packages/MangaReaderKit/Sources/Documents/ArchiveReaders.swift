@@ -211,7 +211,7 @@ public actor CBRArchiveReader: ComicArchiveReader {
         let path = sortedEntryPaths[index]
         let extractedData: Data
         do {
-            extractedData = try archive.extractData(fromFile: path, progress: nil)
+            extractedData = try archive.extractData(fromFile: path)
         } catch {
             throw DocumentError.pageExtractionFailed(index: index, reason: error.localizedDescription)
         }

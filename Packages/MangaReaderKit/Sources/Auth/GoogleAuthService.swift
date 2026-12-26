@@ -144,11 +144,14 @@ public final class GoogleAuthService: NSObject, ASWebAuthenticationPresentationC
     }
 
     public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
-            ?? ASPresentationAnchor()
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let keyWindow = scenes.flatMap(\.windows).first(where: \.isKeyWindow) {
+            return keyWindow
+        }
+        if let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            return ASPresentationAnchor(windowScene: scene)
+        }
+        fatalError("No hay una escena UIWindowScene disponible para mostrar el inicio de sesión.")
     }
 
     public func signIn() async throws -> GoogleAuthResult {
