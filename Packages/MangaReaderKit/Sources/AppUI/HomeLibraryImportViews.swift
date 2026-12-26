@@ -40,10 +40,12 @@ public struct HomeView: View {
                     .offset(y: appeared || reduceMotion ? 0 : 12)
                 } else {
                     VStack(alignment: .leading, spacing: 26) {
-                        // Top Featured Hero Banner
-                        if let featured = appState.featuredEntry {
-                            featuredHeroCard(entry: featured, width: geometry.size.width - 32)
-                                .padding(.horizontal, 16)
+                        // Top Featured Horizontal Cover Carousel (matches tall crisp portrait cards)
+                        let heroEntries = continueEntries.isEmpty ? appState.activeTop5 : continueEntries
+                        if !heroEntries.isEmpty {
+                            let heroWidth = min(max(geometry.size.width * 0.82, 260), 390)
+                            let heroHeight = min(heroWidth * 1.38, max(geometry.size.height * 0.60, 340))
+                            featuredHeroCarousel(entries: heroEntries, cardWidth: heroWidth, cardHeight: heroHeight)
                                 .opacity(appeared ? 1 : 0)
                                 .offset(y: appeared || reduceMotion ? 0 : 10)
                         }
@@ -107,40 +109,59 @@ public struct HomeView: View {
         }
     }
 
-    private func featuredHeroCard(entry: ActiveReadingEntry, width: CGFloat) -> some View {
-        Button {
-            appState.openReader(for: entry.volume)
-        } label: {
-            ZStack(alignment: .bottomLeading) {
-                CoverImageView(path: entry.volume.coverPath ?? entry.volume.thumbnailPath)
-                    .scaledToFill()
-                    .frame(width: max(width, 200), height: 152)
-                    .clipped()
-                    .blur(radius: 10)
-                    .overlay(
-                        LinearGradient(
-                            colors: [.black.opacity(0.25), .black.opacity(0.80)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+    private func featuredHeroCarousel(entries: [ActiveReadingEntry], cardWidth: CGFloat, cardHeight: CGFloat) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(spacing: 16) {
+                ForEach(entries) { entry in
+                    Button {
+                        appState.openReader(for: entry.volume)
+                    } label: {
+                        ZStack(alignment: .bottomLeading) {
+                            CoverImageView(path: entry.volume.coverPath ?? entry.volume.thumbnailPath)
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: cardWidth, height: cardHeight)
+                                .clipped()
+                                .overlay(
+                                    LinearGradient(
+                                        stops: [
+                                            .init(color: .clear, location: 0.58),
+                                            .init(color: .black.opacity(0.86), location: 1.0)
+                                        ],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(entryDisplayTitle(entry))
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(entryDisplayTitle(entry))
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
 
-                    ProgressView(value: min(max(entry.progress.completionPercent / 100.0, 0), 1))
-                        .tint(.white)
-                        .background(.white.opacity(0.25), in: Capsule())
+                                ProgressView(value: min(max(entry.progress.completionPercent / 100.0, 0), 1))
+                                    .tint(.white)
+                                    .background(.white.opacity(0.30), in: Capsule())
+                            }
+                            .padding(16)
+                        }
+                        .frame(width: cardWidth, height: cardHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .shadow(color: .black.opacity(0.24), radius: 14, x: 0, y: 8)
+                    }
+                    .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+                    .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                        content
+                            .scaleEffect(reduceMotion ? 1.0 : (phase.isIdentity ? 1.0 : 0.96))
+                            .opacity(phase.isIdentity ? 1.0 : 0.88)
+                    }
                 }
-                .padding(16)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 8)
+            .scrollTargetLayout()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
-        .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+        .scrollTargetBehavior(.viewAligned)
     }
 
     private func horizontalTwoRowShelf(entries: [ActiveReadingEntry], columnWidth: CGFloat) -> some View {
@@ -200,10 +221,18 @@ public struct HomeView: View {
     }
 
     private func entryDisplayTitle(_ entry: ActiveReadingEntry) -> String {
-        if let label = entry.volume.volumeLabel, !label.isEmpty, !entry.seriesTitle.contains(label) {
-            return "\(entry.seriesTitle) - \(label)"
+        let base = entry.seriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let label = entry.volume.volumeLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !label.isEmpty
+        else {
+            return base.isEmpty ? entry.volume.title : base
         }
-        return entry.volume.title.isEmpty ? entry.seriesTitle : entry.volume.title
+        let lowerBase = base.lowercased()
+        let lowerLabel = label.lowercased()
+        if lowerBase.contains(lowerLabel) || lowerBase.contains("tomo") || lowerBase.contains("vol") {
+            return base
+        }
+        return "\(base) - \(label)"
     }
 
     private func relativeDateLabel(_ date: Date?) -> String {

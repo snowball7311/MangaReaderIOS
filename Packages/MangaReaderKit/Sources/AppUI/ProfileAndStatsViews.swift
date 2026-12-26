@@ -170,6 +170,34 @@ public struct StatsView: View {
 
     public init() {}
 
+    private var groupedSessions: [(title: String, sessions: [ReadingSession])] {
+        let calendar = Calendar.current
+        let now = Date()
+        var today: [ReadingSession] = []
+        var thisWeek: [ReadingSession] = []
+        var thisMonth: [ReadingSession] = []
+        var older: [ReadingSession] = []
+
+        for session in appState.statsSummary.recentSessions.sorted(by: { $0.startedAtUtc > $1.startedAtUtc }) {
+            if calendar.isDateInToday(session.startedAtUtc) {
+                today.append(session)
+            } else if calendar.isDate(session.startedAtUtc, equalTo: now, toGranularity: .weekOfYear) {
+                thisWeek.append(session)
+            } else if calendar.isDate(session.startedAtUtc, equalTo: now, toGranularity: .month) {
+                thisMonth.append(session)
+            } else {
+                older.append(session)
+            }
+        }
+
+        var result: [(String, [ReadingSession])] = []
+        if !today.isEmpty { result.append(("Hoy", today)) }
+        if !thisWeek.isEmpty { result.append(("Esta semana", thisWeek)) }
+        if !thisMonth.isEmpty { result.append(("Este mes", thisMonth)) }
+        if !older.isEmpty { result.append(("Anteriores", older)) }
+        return result
+    }
+
     public var body: some View {
         List {
             Section("Resumen") {
@@ -191,28 +219,47 @@ public struct StatsView: View {
             if !appState.statsSummary.bySeries.isEmpty {
                 Section("Por manga / serie") {
                     ForEach(appState.statsSummary.bySeries, id: \.seriesId) { row in
-                        LabeledContent(row.seriesTitle) {
-                            Text("\(formatDuration(row.totalActiveSeconds)) · \(row.sessionCount) ses.")
+                        let seriesCover = coverPath(forSeriesId: row.seriesId)
+                        HStack(spacing: 12) {
+                            statsCoverThumb(path: seriesCover)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.seriesTitle)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("\(row.sessionCount) ses.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(formatDuration(row.totalActiveSeconds))
+                                .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
 
-            if !appState.statsSummary.recentSessions.isEmpty {
-                Section("Historial reciente") {
-                    ForEach(appState.statsSummary.recentSessions) { session in
-                        HStack {
+            ForEach(groupedSessions, id: \.title) { group in
+                Section(group.title) {
+                    ForEach(group.sessions) { session in
+                        let volume = appState.volumes.first(where: { $0.id == session.volumeId })
+                        let title = volume.map { appState.seriesTitle(for: $0) } ?? "Tomo"
+                        let subtitle = volume?.volumeLabel ?? session.startedAtUtc.formatted(date: .abbreviated, time: .shortened)
+                        HStack(spacing: 12) {
+                            statsCoverThumb(path: volume?.thumbnailPath ?? volume?.coverPath)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(session.startedAtUtc.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.subheadline)
-                                Text(session.endReason.rawValue)
+                                Text(title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("\(subtitle) · \(session.startedAtUtc.formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                             Spacer()
                             Text(formatDuration(session.activeSeconds))
                                 .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -223,6 +270,19 @@ public struct StatsView: View {
         .task {
             await appState.refreshAll()
         }
+    }
+
+    @ViewBuilder
+    private func statsCoverThumb(path: String?) -> some View {
+        CoverImageView(path: path)
+            .aspectRatio(2 / 3, contentMode: .fill)
+            .frame(width: 34, height: 50)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func coverPath(forSeriesId seriesId: UUID) -> String? {
+        let vol = appState.volumes.first(where: { $0.seriesId == seriesId && ($0.thumbnailPath != nil || $0.coverPath != nil) })
+        return vol?.thumbnailPath ?? vol?.coverPath
     }
 
     private func formatDuration(_ seconds: Int) -> String {

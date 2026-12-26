@@ -29,6 +29,9 @@ public struct ReaderView: View {
     @State private var panOffset: CGSize = .zero
     @State private var lastPanOffset: CGSize = .zero
     @State private var dragTranslation: CGFloat = 0
+    @State private var dismissOffsetY: CGFloat = 0
+    @State private var pageFlipAngle: Double = 0
+    @State private var pageFlipAnchor: UnitPoint = .leading
 
     // Opening cover animation states
     @State private var showOpeningOverlay: Bool = true
@@ -53,19 +56,32 @@ public struct ReaderView: View {
             let isLandscape = geometry.size.width > geometry.size.height
 
             ZStack {
-                Color.black.ignoresSafeArea()
+                Color.black
+                    .opacity(max(0.25, 1.0 - Double(dismissOffsetY / 420.0)))
+                    .ignoresSafeArea()
 
                 // Manga pages (NEVER Liquid Glass on pages)
                 if let loadError {
                     ContentUnavailableView("No se pudo abrir el archivo", systemImage: "exclamationmark.triangle", description: Text(loadError))
                         .foregroundStyle(.white)
                 } else {
+                    let liveAngle = appState.pageTurnAnimationEnabled && !reduceMotion
+                        ? pageFlipAngle + Double(dragTranslation) * 0.14
+                        : 0
+                    let dismissScale = max(0.84, 1.0 - (dismissOffsetY / 1100.0))
+
                     spreadContent(isLandscape: isLandscape)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
-                        .scaleEffect(zoomScale)
-                        .offset(x: panOffset.width + dragTranslation, y: panOffset.height)
-                        .animation(appState.pageTurnAnimationEnabled && !reduceMotion ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: currentSpreadIndex)
+                        .scaleEffect(zoomScale * dismissScale)
+                        .rotation3DEffect(
+                            .degrees(liveAngle),
+                            axis: (x: 0, y: 1, z: 0),
+                            anchor: pageFlipAnchor,
+                            perspective: 0.45
+                        )
+                        .shadow(color: .black.opacity(abs(liveAngle) > 1 ? 0.45 : 0), radius: 18, x: liveAngle > 0 ? -8 : 8, y: 0)
+                        .offset(x: panOffset.width + (dragTranslation * 0.2), y: panOffset.height + dismissOffsetY)
                         .ignoresSafeArea()
                         .gesture(zoomGesture)
                         .simultaneousGesture(swipeOrPanGesture)
@@ -354,8 +370,19 @@ public struct ReaderView: View {
                         width: lastPanOffset.width + value.translation.width,
                         height: lastPanOffset.height + value.translation.height
                     )
-                } else if abs(value.translation.width) > abs(value.translation.height) {
-                    dragTranslation = value.translation.width * 0.35
+                    return
+                }
+
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if dy > 0 && abs(dy) > abs(dx) {
+                    // Pulling downward to close reader
+                    dismissOffsetY = dy
+                    dragTranslation = 0
+                } else if abs(dx) > abs(dy) {
+                    dismissOffsetY = 0
+                    pageFlipAnchor = dx < 0 ? .leading : .trailing
+                    dragTranslation = dx * 0.65
                 }
             }
             .onEnded { value in
@@ -367,9 +394,18 @@ public struct ReaderView: View {
 
                 let dx = value.translation.width
                 let dy = value.translation.height
-                withAnimation(.easeOut(duration: 0.15)) {
+
+                // Pull down to dismiss back to main menu
+                if dy > 110 && abs(dy) > abs(dx) {
+                    dismissWithWarmFade()
+                    return
+                }
+
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    dismissOffsetY = 0
                     dragTranslation = 0
                 }
+
                 guard abs(dx) > 45 && abs(dx) > abs(dy) else { return }
                 appState.activityMonitor.registerUserInteraction()
                 if dx < 0 {
@@ -432,12 +468,36 @@ public struct ReaderView: View {
 
     private func nextSpread() {
         guard currentSpreadIndex + 1 < spreads.count else { return }
-        jumpToSpread(currentSpreadIndex + 1)
+        animatePageFlip(forward: true, targetIndex: currentSpreadIndex + 1)
     }
 
     private func previousSpread() {
         guard currentSpreadIndex > 0 else { return }
-        jumpToSpread(currentSpreadIndex - 1)
+        animatePageFlip(forward: false, targetIndex: currentSpreadIndex - 1)
+    }
+
+    private func animatePageFlip(forward: Bool, targetIndex: Int) {
+        guard appState.pageTurnAnimationEnabled && !reduceMotion else {
+            jumpToSpread(targetIndex)
+            return
+        }
+
+        let isRTL = (direction == .rtl)
+        let exitAngle: Double = (forward == isRTL) ? 72 : -72
+        pageFlipAnchor = (forward == isRTL) ? .trailing : .leading
+
+        withAnimation(.easeIn(duration: 0.14)) {
+            pageFlipAngle = exitAngle
+        }
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(135))
+            jumpToSpread(targetIndex)
+            pageFlipAngle = -exitAngle * 0.65
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                pageFlipAngle = 0
+            }
+        }
     }
 
     private func jumpToSpread(_ index: Int) {

@@ -46,8 +46,8 @@ jobs:
           EOF
             echo "Local.xcconfig generado desde GitHub Secrets."
           else
-            echo "::warning::Faltan GOOGLE_CLIENT_ID / GOOGLE_REVERSED_CLIENT_ID en GitHub Secrets. Usando Local.xcconfig.example (Google Sign-In no va a funcionar en este IPA)."
-            cp Config/Local.xcconfig.example Config/Local.xcconfig
+            echo "::error::Faltan GOOGLE_CLIENT_ID o GOOGLE_REVERSED_CLIENT_ID en GitHub Secrets (Settings -> Secrets and variables -> Actions)."
+            exit 1
           fi
 
       - name: Generate Xcode project
