@@ -22,10 +22,13 @@ public struct ReaderView: View {
     @State private var rightImage: UIImage?
     @State private var loadError: String?
 
-    @State private var showControls: Bool = true
+    @State private var showControls: Bool = false
+    @State private var fillScreen: Bool = false
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
+    @State private var dragTranslation: CGFloat = 0
 
     // Opening cover animation states
     @State private var showOpeningOverlay: Bool = true
@@ -58,15 +61,20 @@ public struct ReaderView: View {
                         .foregroundStyle(.white)
                 } else {
                     spreadContent(isLandscape: isLandscape)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
                         .scaleEffect(zoomScale)
-                        .offset(panOffset)
-                        .animation(appState.pageTurnAnimationEnabled && !reduceMotion ? .easeOut(duration: 0.18) : nil, value: currentSpreadIndex)
+                        .offset(x: panOffset.width + dragTranslation, y: panOffset.height)
+                        .animation(appState.pageTurnAnimationEnabled && !reduceMotion ? .spring(response: 0.32, dampingFraction: 0.86) : nil, value: currentSpreadIndex)
+                        .ignoresSafeArea()
                         .gesture(zoomGesture)
+                        .simultaneousGesture(swipeOrPanGesture)
                         .onTapGesture(count: 2) {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
                                 if zoomScale > 1.05 {
                                     zoomScale = 1.0
                                     panOffset = .zero
+                                    lastPanOffset = .zero
                                 } else {
                                     zoomScale = 2.0
                                 }
@@ -77,12 +85,12 @@ public struct ReaderView: View {
                         .onTapGesture { location in
                             let width = geometry.size.width
                             appState.activityMonitor.registerUserInteraction()
-                            if location.x < width * 0.25 {
+                            if location.x < width * 0.28 {
                                 direction == .rtl ? nextSpread() : previousSpread()
-                            } else if location.x > width * 0.75 {
+                            } else if location.x > width * 0.72 {
                                 direction == .rtl ? previousSpread() : nextSpread()
                             } else {
-                                withAnimation(.easeInOut(duration: 0.18)) {
+                                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
                                     showControls.toggle()
                                 }
                             }
@@ -99,22 +107,27 @@ public struct ReaderView: View {
 
                 // Floating Liquid Glass controls layer
                 if showControls {
-                    controlsOverlay
-                        .transition(.opacity.combined(with: .move(edge: .top)))
+                    controlsOverlay(isLandscape: isLandscape)
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
 
-                // Opening cover zoom animation overlay
+                // Opening cover zoom animation overlay (responsive across all iPhone sizes)
                 if showOpeningOverlay, let cover = openingCover {
                     ZStack {
                         Color.black.ignoresSafeArea()
-                        Image(uiImage: cover)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(32)
-                            .scaleEffect(openingScale)
-                        ProgressView()
-                            .tint(.white)
-                            .offset(y: 200)
+                        VStack(spacing: 24) {
+                            Image(uiImage: cover)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: geometry.size.width * 0.72, maxHeight: geometry.size.height * 0.62)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
+                                .scaleEffect(openingScale)
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(1.1)
+                        }
+                        .padding()
                     }
                     .opacity(openingOpacity)
                     .allowsHitTesting(false)
@@ -192,8 +205,9 @@ public struct ReaderView: View {
             if let image {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
+                    .aspectRatio(contentMode: fillScreen ? .fill : .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
             } else {
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -212,7 +226,7 @@ public struct ReaderView: View {
 
     // MARK: - Floating Liquid Glass Controls
 
-    private var controlsOverlay: some View {
+    private func controlsOverlay(isLandscape: Bool) -> some View {
         VStack {
             GlassEffectContainer(spacing: 12) {
                 HStack(spacing: 12) {
@@ -242,7 +256,7 @@ public struct ReaderView: View {
 
                     Button {
                         direction = (direction == .rtl) ? .ltr : .rtl
-                        rebuildSpreads(doublePage: false)
+                        rebuildSpreads(doublePage: isLandscape)
                     } label: {
                         Text(direction.rawValue)
                             .font(.caption.weight(.bold))
@@ -269,12 +283,22 @@ public struct ReaderView: View {
                     )
                     .tint(.white)
 
-                    Button("Ajustar") {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            zoomScale = 1.0
-                            lastZoomScale = 1.0
-                            panOffset = .zero
+                    Button {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.84)) {
+                            if zoomScale > 1.05 {
+                                zoomScale = 1.0
+                                lastZoomScale = 1.0
+                                panOffset = .zero
+                                lastPanOffset = .zero
+                            } else {
+                                fillScreen.toggle()
+                            }
                         }
+                        appState.activityMonitor.registerUserInteraction()
+                    } label: {
+                        Text(zoomScale > 1.05 ? "1x" : (fillScreen ? "Encajar" : "Llenar"))
+                            .font(.caption.weight(.semibold))
+                            .frame(minWidth: 52)
                     }
                     .buttonStyle(.glass)
                     .glassEffectID("fit", in: glassNamespace)
@@ -315,9 +339,44 @@ public struct ReaderView: View {
                         zoomScale = 1.0
                         lastZoomScale = 1.0
                         panOffset = .zero
+                        lastPanOffset = .zero
                     }
                 }
                 appState.activityMonitor.registerUserInteraction()
+            }
+    }
+
+    private var swipeOrPanGesture: some Gesture {
+        DragGesture(minimumDistance: 20, coordinateSpace: .local)
+            .onChanged { value in
+                if zoomScale > 1.05 {
+                    panOffset = CGSize(
+                        width: lastPanOffset.width + value.translation.width,
+                        height: lastPanOffset.height + value.translation.height
+                    )
+                } else if abs(value.translation.width) > abs(value.translation.height) {
+                    dragTranslation = value.translation.width * 0.35
+                }
+            }
+            .onEnded { value in
+                if zoomScale > 1.05 {
+                    lastPanOffset = panOffset
+                    appState.activityMonitor.registerUserInteraction()
+                    return
+                }
+
+                let dx = value.translation.width
+                let dy = value.translation.height
+                withAnimation(.easeOut(duration: 0.15)) {
+                    dragTranslation = 0
+                }
+                guard abs(dx) > 45 && abs(dx) > abs(dy) else { return }
+                appState.activityMonitor.registerUserInteraction()
+                if dx < 0 {
+                    direction == .rtl ? previousSpread() : nextSpread()
+                } else {
+                    direction == .rtl ? nextSpread() : previousSpread()
+                }
             }
     }
 

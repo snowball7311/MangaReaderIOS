@@ -14,6 +14,7 @@ public enum RootTab: Hashable, Sendable {
     case library
     case importFiles
     case settings
+    case search
 }
 
 public enum HomeRoute: Hashable, Sendable {
@@ -537,5 +538,30 @@ public final class AppState {
 
     public func seriesDirection(for volume: Volume) -> ReadingDirection {
         seriesList.first(where: { $0.id == volume.seriesId })?.defaultDirection ?? defaultDirection
+    }
+
+    public var continueReadingEntries: [ActiveReadingEntry] {
+        volumes.compactMap { vol -> ActiveReadingEntry? in
+            guard let p = progressByVolumeId[vol.id],
+                  p.isStarted,
+                  p.completionPercent < 99.5
+            else { return nil }
+            return ActiveReadingEntry(volume: vol, seriesTitle: seriesTitle(for: vol), progress: p)
+        }
+        .sorted { ($0.progress.lastReadAtUtc ?? .distantPast) > ($1.progress.lastReadAtUtc ?? .distantPast) }
+    }
+
+    public var completedEntries: [ActiveReadingEntry] {
+        volumes.compactMap { vol -> ActiveReadingEntry? in
+            guard let p = progressByVolumeId[vol.id],
+                  p.completionPercent >= 99.5
+            else { return nil }
+            return ActiveReadingEntry(volume: vol, seriesTitle: seriesTitle(for: vol), progress: p)
+        }
+        .sorted { ($0.progress.lastReadAtUtc ?? .distantPast) > ($1.progress.lastReadAtUtc ?? .distantPast) }
+    }
+
+    public var featuredEntry: ActiveReadingEntry? {
+        continueReadingEntries.first ?? activeTop5.first
     }
 }

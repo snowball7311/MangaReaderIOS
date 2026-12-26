@@ -22,7 +22,7 @@ public struct RootShellView: View {
                 }
             }
         )) {
-            Tab("Inicio", systemImage: "books.vertical", value: .home) {
+            Tab("Leyendo", systemImage: "book.fill", value: .home) {
                 NavigationStack(path: $state.homePath) {
                     HomeView()
                         .navigationDestination(for: HomeRoute.self) { route in
@@ -34,7 +34,7 @@ public struct RootShellView: View {
                 }
             }
 
-            Tab("Biblioteca", systemImage: "square.grid.2x2", value: .library) {
+            Tab("Librería", systemImage: "square.stack.3d.up.fill", value: .library) {
                 NavigationStack {
                     LibraryView()
                 }
@@ -46,9 +46,15 @@ public struct RootShellView: View {
                 }
             }
 
-            Tab("Configuración", systemImage: "gearshape", value: .settings) {
+            Tab("Ajustes", systemImage: "person.crop.circle", value: .settings) {
                 NavigationStack {
                     SettingsView()
+                }
+            }
+
+            Tab("Buscar", systemImage: "magnifyingglass", value: .search, role: .search) {
+                NavigationStack {
+                    SearchView()
                 }
             }
         }

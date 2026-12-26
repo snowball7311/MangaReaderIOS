@@ -6,62 +6,324 @@ import UniformTypeIdentifiers
 
 public struct HomeView: View {
     @Environment(AppState.self) private var appState
-
-    private let columns = [
-        GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 16)
-    ]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+    @State private var showAllCompleted = false
 
     public init() {}
 
+    private var continueEntries: [ActiveReadingEntry] {
+        appState.continueReadingEntries
+    }
+
+    private var completedEntries: [ActiveReadingEntry] {
+        appState.completedEntries
+    }
+
+    private var hasAnyReading: Bool {
+        appState.featuredEntry != nil || !continueEntries.isEmpty || !completedEntries.isEmpty
+    }
+
     public var body: some View {
-        ScrollView {
-            if appState.activeTop5.isEmpty {
-                ContentUnavailableView(
-                    "Sin lecturas activas",
-                    systemImage: "book.open",
-                    description: Text("Abrí un tomo y pasá a la segunda página para verlo acá.")
-                )
-                .padding(.top, 80)
-            } else {
-                LazyVGrid(columns: columns, spacing: 20) {
-                    ForEach(appState.activeTop5) { entry in
-                        Button {
-                            appState.openReader(for: entry.volume)
-                        } label: {
-                            VStack(spacing: 8) {
-                                CoverImageView(path: entry.volume.thumbnailPath ?? entry.volume.coverPath)
-                                    .aspectRatio(2 / 3, contentMode: .fit)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        GeometryReader { geometry in
+            let columnWidth = min(max(geometry.size.width * 0.80, 260), 380)
 
-                                Text(entry.progress.formattedCompletionLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .center)
-
-                                VStack(spacing: 2) {
-                                    Text(entry.seriesTitle)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    Text(entry.volume.volumeLabel ?? entry.volume.title)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
+            ScrollView(.vertical, showsIndicators: false) {
+                if !hasAnyReading {
+                    ContentUnavailableView(
+                        "Sin lecturas activas",
+                        systemImage: "book.open",
+                        description: Text("Abrí un tomo y pasá a la segunda página para verlo acá.")
+                    )
+                    .padding(.top, max(geometry.size.height * 0.16, 48))
+                    .opacity(appeared ? 1 : 0)
+                    .offset(y: appeared || reduceMotion ? 0 : 12)
+                } else {
+                    VStack(alignment: .leading, spacing: 26) {
+                        // Top Featured Hero Banner
+                        if let featured = appState.featuredEntry {
+                            featuredHeroCard(entry: featured, width: geometry.size.width - 32)
+                                .padding(.horizontal, 16)
+                                .opacity(appeared ? 1 : 0)
+                                .offset(y: appeared || reduceMotion ? 0 : 10)
                         }
-                        .buttonStyle(.plain)
+
+                        // Section: Continúa Leyendo (2-row horizontal peeking columns)
+                        if !continueEntries.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text("Continúa Leyendo")
+                                    .font(.title2.weight(.bold))
+                                    .padding(.horizontal, 16)
+
+                                horizontalTwoRowShelf(entries: continueEntries, columnWidth: columnWidth)
+                            }
+                            .opacity(appeared ? 1 : 0)
+                            .offset(y: appeared || reduceMotion ? 0 : 14)
+                        }
+
+                        // Section: Completado (2-row horizontal peeking columns + Ver Todo)
+                        if !completedEntries.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                HStack {
+                                    Text("Completado")
+                                        .font(.title2.weight(.bold))
+                                    Spacer()
+                                    Button("Ver Todo") {
+                                        showAllCompleted = true
+                                    }
+                                    .font(.subheadline.weight(.medium))
+                                }
+                                .padding(.horizontal, 16)
+
+                                horizontalTwoRowShelf(entries: completedEntries, columnWidth: columnWidth)
+                            }
+                            .opacity(appeared ? 1 : 0)
+                            .offset(y: appeared || reduceMotion ? 0 : 18)
+                        }
                     }
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
                 }
-                .padding()
             }
         }
-        .navigationTitle("Inicio")
+        .navigationTitle("Leyendo")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 ProfileMenuButton()
             }
         }
+        .sheet(isPresented: $showAllCompleted) {
+            CompletedListSheet(entries: completedEntries)
+                .environment(appState)
+        }
+        .onAppear {
+            if reduceMotion {
+                appeared = true
+            } else {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                    appeared = true
+                }
+            }
+        }
+    }
+
+    private func featuredHeroCard(entry: ActiveReadingEntry, width: CGFloat) -> some View {
+        Button {
+            appState.openReader(for: entry.volume)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                CoverImageView(path: entry.volume.coverPath ?? entry.volume.thumbnailPath)
+                    .scaledToFill()
+                    .frame(width: max(width, 200), height: 152)
+                    .clipped()
+                    .blur(radius: 10)
+                    .overlay(
+                        LinearGradient(
+                            colors: [.black.opacity(0.25), .black.opacity(0.80)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(entryDisplayTitle(entry))
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+
+                    ProgressView(value: min(max(entry.progress.completionPercent / 100.0, 0), 1))
+                        .tint(.white)
+                        .background(.white.opacity(0.25), in: Capsule())
+                }
+                .padding(16)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: .black.opacity(0.28), radius: 14, x: 0, y: 8)
+        }
+        .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+    }
+
+    private func horizontalTwoRowShelf(entries: [ActiveReadingEntry], columnWidth: CGFloat) -> some View {
+        let columns = stride(from: 0, to: entries.count, by: 2).map {
+            Array(entries[$0..<min($0 + 2, entries.count)])
+        }
+
+        return ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 16) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, pair in
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(pair) { entry in
+                            readingShelfRow(entry: entry)
+                        }
+                    }
+                    .frame(width: columnWidth, alignment: .leading)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, 16)
+        }
+        .scrollTargetBehavior(.viewAligned)
+    }
+
+    private func readingShelfRow(entry: ActiveReadingEntry) -> some View {
+        Button {
+            appState.openReader(for: entry.volume)
+        } label: {
+            HStack(spacing: 14) {
+                CoverImageView(path: entry.volume.thumbnailPath ?? entry.volume.coverPath)
+                    .aspectRatio(2 / 3, contentMode: .fill)
+                    .frame(width: 66, height: 96)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .shadow(color: .black.opacity(0.20), radius: 6, x: 0, y: 3)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entryDisplayTitle(entry))
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Text(relativeDateLabel(entry.progress.lastReadAtUtc))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    Text("\(Int(entry.progress.completionPercent.rounded()))%")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+    }
+
+    private func entryDisplayTitle(_ entry: ActiveReadingEntry) -> String {
+        if let label = entry.volume.volumeLabel, !label.isEmpty, !entry.seriesTitle.contains(label) {
+            return "\(entry.seriesTitle) - \(label)"
+        }
+        return entry.volume.title.isEmpty ? entry.seriesTitle : entry.volume.title
+    }
+
+    private func relativeDateLabel(_ date: Date?) -> String {
+        guard let date else { return "Reciente" }
+        let days = Calendar.current.dateComponents([.day], from: date, to: Date()).day ?? 0
+        if days <= 0 { return "Hoy" }
+        if days == 1 { return "Hace 1 Día" }
+        return "Hace \(days) Días"
+    }
+}
+
+private struct CompletedListSheet: View {
+    @Environment(AppState.self) private var appState
+    @Environment(\.dismiss) private var dismiss
+    let entries: [ActiveReadingEntry]
+
+    var body: some View {
+        NavigationStack {
+            List(entries) { entry in
+                Button {
+                    dismiss()
+                    appState.openReader(for: entry.volume)
+                } label: {
+                    HStack(spacing: 12) {
+                        CoverImageView(path: entry.volume.thumbnailPath ?? entry.volume.coverPath)
+                            .aspectRatio(2 / 3, contentMode: .fill)
+                            .frame(width: 48, height: 70)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.seriesTitle)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(entry.volume.volumeLabel ?? entry.volume.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Text("100%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Completados")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+public struct SearchView: View {
+    @Environment(AppState.self) private var appState
+    @State private var query: String = ""
+
+    public init() {}
+
+    private var matchingVolumes: [Volume] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return appState.volumes }
+        return appState.volumes.filter { vol in
+            let series = appState.seriesTitle(for: vol).lowercased()
+            return vol.title.lowercased().contains(trimmed)
+                || (vol.volumeLabel?.lowercased().contains(trimmed) ?? false)
+                || series.contains(trimmed)
+        }
+    }
+
+    public var body: some View {
+        List {
+            if matchingVolumes.isEmpty {
+                ContentUnavailableView.search(text: query)
+            } else {
+                ForEach(matchingVolumes) { volume in
+                    let pct = Int((appState.progressByVolumeId[volume.id]?.completionPercent ?? 0).rounded())
+                    Button {
+                        appState.openReader(for: volume)
+                    } label: {
+                        HStack(spacing: 12) {
+                            CoverImageView(path: volume.thumbnailPath ?? volume.coverPath)
+                                .aspectRatio(2 / 3, contentMode: .fill)
+                                .frame(width: 46, height: 68)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(appState.seriesTitle(for: volume))
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Text(volume.volumeLabel ?? volume.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                if pct > 0 {
+                                    Text("\(pct)%")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Buscar")
+        .searchable(text: $query, prompt: "Series, tomos o colecciones")
+    }
+}
+
+private struct CoverCardPressStyle: ButtonStyle {
+    let reduceMotion: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1.0)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
     }
 }
 
