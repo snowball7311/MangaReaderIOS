@@ -27,9 +27,9 @@
 	<key>UISupportsDocumentBrowser</key>
 	<true/>
 	<key>GOOGLE_CLIENT_ID</key>
-	<string>$(GOOGLE_CLIENT_ID)</string>
+	<string>693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3.apps.googleusercontent.com</string>
 	<key>GOOGLE_REVERSED_CLIENT_ID</key>
-	<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
+	<string>com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3</string>
 	<key>COVER_JPEG_QUALITY</key>
 	<string>$(COVER_JPEG_QUALITY)</string>
 	<key>COVER_MAX_DIMENSION</key>
@@ -43,7 +43,7 @@
 			<string>com.erick.mangareader.oauth</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>$(GOOGLE_REVERSED_CLIENT_ID)</string>
+				<string>com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3</string>
 			</array>
 		</dict>
 	</array>

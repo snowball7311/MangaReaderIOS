@@ -72,6 +72,21 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO
 
+      - name: Verify built app bundle (OAuth & LaunchScreen)
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MangaReader.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "No se encontró $APP_PATH"
+            exit 1
+          fi
+          echo "=== Info.plist checks ==="
+          plutil -extract GOOGLE_CLIENT_ID raw "$APP_PATH/Info.plist"
+          plutil -extract GOOGLE_REVERSED_CLIENT_ID raw "$APP_PATH/Info.plist"
+          plutil -extract UILaunchStoryboardName raw "$APP_PATH/Info.plist"
+          plutil -extract CFBundleURLTypes xml1 -o - "$APP_PATH/Info.plist"
+          echo "=== LaunchScreen bundle check ==="
+          ls -la "$APP_PATH" | grep -i launch || (echo "::error::Falta LaunchScreen.storyboardc en el bundle!" && exit 1)
+
       - name: Package IPA
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MangaReader.app"

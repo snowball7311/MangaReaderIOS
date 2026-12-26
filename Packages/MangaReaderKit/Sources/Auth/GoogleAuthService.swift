@@ -51,13 +51,24 @@ public struct GoogleAuthConfiguration: Sendable, Equatable {
     }
 
     public static func fromBundle(_ bundle: Bundle = .main) -> GoogleAuthConfiguration? {
-        guard let clientID = bundle.object(forInfoDictionaryKey: "GOOGLE_CLIENT_ID") as? String,
-              let reversed = bundle.object(forInfoDictionaryKey: "GOOGLE_REVERSED_CLIENT_ID") as? String,
-              !clientID.isEmpty,
-              !reversed.isEmpty,
-              !clientID.contains("YOUR_GOOGLE_IOS_CLIENT_ID")
-        else { return nil }
-        return GoogleAuthConfiguration(clientID: clientID, reversedClientID: reversed)
+        let clientID = (bundle.object(forInfoDictionaryKey: "GOOGLE_CLIENT_ID") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let reversed = (bundle.object(forInfoDictionaryKey: "GOOGLE_REVERSED_CLIENT_ID") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let clientID, let reversed,
+           !clientID.isEmpty, !reversed.isEmpty,
+           !clientID.contains("$("),
+           !clientID.contains("YOUR_GOOGLE_IOS_CLIENT_ID"),
+           !clientID.contains("000000000000-replace") {
+            return GoogleAuthConfiguration(clientID: clientID, reversedClientID: reversed)
+        }
+
+        // Public iOS OAuth client fallback (no client_secret exists on iOS).
+        return GoogleAuthConfiguration(
+            clientID: "693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3.apps.googleusercontent.com",
+            reversedClientID: "com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3"
+        )
     }
 }
 
