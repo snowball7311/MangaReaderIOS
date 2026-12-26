@@ -40,7 +40,6 @@ public struct HomeView: View {
                     .offset(y: appeared || reduceMotion ? 0 : 12)
                 } else {
                     VStack(alignment: .leading, spacing: 26) {
-                        // Top Featured Horizontal Cover Carousel (matches tall crisp portrait cards)
                         let heroEntries = continueEntries.isEmpty ? appState.activeTop5 : continueEntries
                         if !heroEntries.isEmpty {
                             let heroWidth = min(max(geometry.size.width * 0.82, 260), 390)
@@ -50,7 +49,6 @@ public struct HomeView: View {
                                 .offset(y: appeared || reduceMotion ? 0 : 10)
                         }
 
-                        // Section: Continúa Leyendo (2-row horizontal peeking columns)
                         if !continueEntries.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text("Continúa Leyendo")
@@ -63,7 +61,6 @@ public struct HomeView: View {
                             .offset(y: appeared || reduceMotion ? 0 : 14)
                         }
 
-                        // Section: Completado (2-row horizontal peeking columns + Ver Todo)
                         if !completedEntries.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 HStack {
@@ -357,116 +354,228 @@ private struct CoverCardPressStyle: ButtonStyle {
     }
 }
 
-// MARK: - LibraryView
+// MARK: - Explorer-Style Library Helpers (Details sheet + stacked covers)
+
+private struct LibraryItemDetails: Identifiable {
+    let id = UUID()
+    let title: String
+    let kind: String
+    let sizeBytes: Int64
+    let importedAt: Date?
+    let readingSeconds: Int
+    let extraLabel: String
+    let extraValue: String
+    let coverPath: String?
+}
+
+private func fileSizeBytes(for path: String?) -> Int64 {
+    guard let path, !path.isEmpty else { return 0 }
+    let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+    return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+}
+
+private func formatByteSize(_ bytes: Int64) -> String {
+    guard bytes > 0 else { return "No local" }
+    let formatter = ByteCountFormatter()
+    formatter.allowedUnits = [.useMB, .useGB, .useKB]
+    formatter.countStyle = .file
+    return formatter.string(fromByteCount: bytes)
+}
+
+private struct StackedFolderCover: View {
+    let coverPaths: [String?]
+
+    var body: some View {
+        let back1 = coverPaths.count > 1 ? coverPaths[1] : nil
+        let back2 = coverPaths.count > 2 ? coverPaths[2] : back1
+        let front = coverPaths.first ?? nil
+
+        ZStack {
+            if back2 != nil {
+                CoverImageView(path: back2)
+                    .aspectRatio(2 / 3, contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .scaleEffect(0.88)
+                    .offset(y: -10)
+                    .opacity(0.65)
+            }
+            if back1 != nil {
+                CoverImageView(path: back1)
+                    .aspectRatio(2 / 3, contentMode: .fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .scaleEffect(0.94)
+                    .offset(y: -5)
+                    .opacity(0.85)
+            }
+            CoverImageView(path: front)
+                .aspectRatio(2 / 3, contentMode: .fill)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .shadow(color: .black.opacity(0.28), radius: 8, x: 0, y: 4)
+        }
+    }
+}
+
+private struct LibraryDetailsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let details: LibraryItemDetails
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 16) {
+                        CoverImageView(path: details.coverPath)
+                            .aspectRatio(2 / 3, contentMode: .fill)
+                            .frame(width: 68, height: 100)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(details.title)
+                                .font(.headline)
+                            Text(details.kind)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("Información") {
+                    LabeledContent("Peso", value: formatByteSize(details.sizeBytes))
+                    LabeledContent("Fecha de importación", value: details.importedAt?.formatted(date: .abbreviated, time: .shortened) ?? "Desconocida")
+                    LabeledContent("Tiempo de lectura", value: formatCompactDuration(details.readingSeconds))
+                    LabeledContent(details.extraLabel, value: details.extraValue)
+                }
+            }
+            .navigationTitle("Detalles")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Listo") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+// MARK: - LibraryView (File-Explorer Grid with Stacked Folders & Long-Press Context Menus)
 
 public struct LibraryView: View {
     @Environment(AppState.self) private var appState
     @State private var searchText: String = ""
-    @State private var selectedCollectionId: UUID?
     @State private var newCollectionName: String = ""
     @State private var showNewCollectionAlert = false
-    @State private var volumeToDelete: Volume?
-    @State private var volumeToRelink: Volume?
-    @State private var volumeToReorder: Volume?
-    @State private var manualOrderText: String = ""
-    @State private var showRelinkImporter = false
+    @State private var selectedDetails: LibraryItemDetails?
+    @State private var collectionToDelete: CollectionItem?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 16),
+        GridItem(.flexible(), spacing: 16)
+    ]
 
     public init() {}
 
-    private var filteredVolumes: [Volume] {
-        appState.volumes.filter { vol in
-            let series = appState.seriesList.first { $0.id == vol.seriesId }
-            if let selectedCollectionId, series?.collectionId != selectedCollectionId {
-                return false
-            }
-            if searchText.isEmpty { return true }
-            let query = searchText.lowercased()
-            return vol.title.lowercased().contains(query)
-                || (vol.volumeLabel?.lowercased().contains(query) ?? false)
-                || (series?.title.lowercased().contains(query) ?? false)
-                || (vol.localPath?.lowercased().contains(query) ?? false)
+    private var visibleCollections: [CollectionItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appState.collections.filter { col in
+            q.isEmpty || col.name.lowercased().contains(q)
+        }
+    }
+
+    private var rootSeries: [Series] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appState.seriesList.filter { s in
+            s.collectionId == nil && (q.isEmpty || s.title.lowercased().contains(q))
         }
     }
 
     public var body: some View {
-        List {
-            if !appState.collections.isEmpty {
-                Section("Colecciones") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            collectionChip(title: "Todas", id: nil)
-                            ForEach(appState.collections) { col in
-                                collectionChip(title: col.name, id: col.id)
-                                    .contextMenu {
-                                        Button("Eliminar colección", role: .destructive) {
-                                            Task { await appState.deleteCollection(col) }
-                                        }
-                                    }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                }
-            }
+        ScrollView {
+            if visibleCollections.isEmpty && rootSeries.isEmpty {
+                ContentUnavailableView(
+                    "Biblioteca vacía",
+                    systemImage: "books.vertical",
+                    description: Text("Copiá archivos CBZ, CBR o PDF en la carpeta Importar o usá la pestaña Importar.")
+                )
+                .padding(.top, 80)
+            } else {
+                LazyVGrid(columns: columns, spacing: 22) {
+                    // Folders (Collections)
+                    ForEach(visibleCollections) { col in
+                        let colSeriesIds = Set(appState.seriesList.filter { $0.collectionId == col.id }.map(\.id))
+                        let colVolumes = appState.volumes.filter { colSeriesIds.contains($0.seriesId) }
+                        let covers = colVolumes.prefix(3).map { $0.coverPath ?? $0.thumbnailPath }
 
-            Section("Tomos (\(filteredVolumes.count))") {
-                ForEach(filteredVolumes) { volume in
-                    volumeRow(volume)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            appState.openReader(for: volume)
+                        NavigationLink {
+                            CollectionExplorerView(collection: col)
+                        } label: {
+                            folderTile(title: col.name, count: colVolumes.count, isCollection: true, covers: covers)
                         }
+                        .buttonStyle(.plain)
                         .contextMenu {
                             Button {
-                                appState.openReader(for: volume)
+                                selectedDetails = LibraryItemDetails(
+                                    title: col.name,
+                                    kind: "Carpeta / Colección",
+                                    sizeBytes: colVolumes.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                    importedAt: col.createdAtUtc,
+                                    readingSeconds: totalReadingSeconds(for: colVolumes.map(\.id)),
+                                    extraLabel: "Títulos",
+                                    extraValue: "\(colVolumes.count)",
+                                    coverPath: covers.first ?? nil
+                                )
                             } label: {
-                                Label("Leer", systemImage: "book.open")
-                            }
-
-                            Menu("Asignar a colección") {
-                                Button("Sin colección") {
-                                    Task { await appState.assignVolume(volume, toCollectionId: nil) }
-                                }
-                                ForEach(appState.collections) { col in
-                                    Button(col.name) {
-                                        Task { await appState.assignVolume(volume, toCollectionId: col.id) }
-                                    }
-                                }
-                            }
-
-                            Button {
-                                volumeToRelink = volume
-                                showRelinkImporter = true
-                            } label: {
-                                Label("Reubicar archivo", systemImage: "folder")
-                            }
-
-                            Button {
-                                volumeToReorder = volume
-                                manualOrderText = String(volume.displayOrder)
-                            } label: {
-                                Label("Corregir orden", systemImage: "arrow.up.arrow.down")
-                            }
-
-                            Button {
-                                Task { await appState.copyToManagedLibrary(volume) }
-                            } label: {
-                                Label("Copiar a biblioteca administrada", systemImage: "doc.on.doc")
+                                Label("Ver detalles", systemImage: "info.circle")
                             }
 
                             Divider()
 
                             Button(role: .destructive) {
-                                volumeToDelete = volume
+                                collectionToDelete = col
                             } label: {
-                                Label("Eliminar de la biblioteca", systemImage: "trash")
+                                Label("Eliminar carpeta", systemImage: "trash")
                             }
                         }
+                    }
+
+                    // Ungrouped Series (Mangas) as stacked folders
+                    ForEach(rootSeries) { series in
+                        let vols = appState.volumes
+                            .filter { $0.seriesId == series.id }
+                            .sorted(by: { $0.displayOrder < $1.displayOrder })
+                        let covers = vols.prefix(3).map { $0.coverPath ?? $0.thumbnailPath }
+
+                        NavigationLink {
+                            SeriesVolumesGridView(series: series)
+                        } label: {
+                            folderTile(title: series.title, count: vols.count, isCollection: false, covers: covers)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                selectedDetails = LibraryItemDetails(
+                                    title: series.title,
+                                    kind: "Manga / Serie",
+                                    sizeBytes: vols.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                    importedAt: series.createdAtUtc,
+                                    readingSeconds: totalReadingSeconds(for: vols.map(\.id)),
+                                    extraLabel: "Tomos",
+                                    extraValue: "\(vols.count)",
+                                    coverPath: covers.first ?? nil
+                                )
+                            } label: {
+                                Label("Ver detalles", systemImage: "info.circle")
+                            }
+                        }
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 28)
             }
         }
-        .searchable(text: $searchText, prompt: "Buscar obra, tomo o archivo")
+        .searchable(text: $searchText, prompt: "Buscar manga o carpeta")
         .navigationTitle("Biblioteca")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -480,7 +589,7 @@ public struct LibraryView: View {
                 ProfileMenuButton()
             }
         }
-        .alert("Nueva colección", isPresented: $showNewCollectionAlert) {
+        .alert("Nueva carpeta / colección", isPresented: $showNewCollectionAlert) {
             TextField("Nombre", text: $newCollectionName)
             Button("Cancelar", role: .cancel) { newCollectionName = "" }
             Button("Crear") {
@@ -488,6 +597,247 @@ public struct LibraryView: View {
                 newCollectionName = ""
                 Task { await appState.createCollection(name: name) }
             }
+        }
+        .confirmationDialog(
+            "¿Eliminar carpeta?",
+            isPresented: Binding(get: { collectionToDelete != nil }, set: { if !$0 { collectionToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Eliminar carpeta (conserva los tomos)", role: .destructive) {
+                if let col = collectionToDelete {
+                    Task { await appState.deleteCollection(col) }
+                }
+                collectionToDelete = nil
+            }
+            Button("Cancelar", role: .cancel) { collectionToDelete = nil }
+        }
+        .sheet(item: $selectedDetails) { details in
+            LibraryDetailsSheet(details: details)
+        }
+    }
+
+    private func folderTile(title: String, count: Int, isCollection: Bool, covers: [String?]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StackedFolderCover(coverPaths: covers)
+                .frame(maxWidth: .infinity)
+                .aspectRatio(2 / 3, contentMode: .fit)
+                .padding(.top, 10)
+
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Text(count == 1 ? "1 título" : "\(count) títulos")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func totalReadingSeconds(for volumeIds: [UUID]) -> Int {
+        let idSet = Set(volumeIds)
+        return appState.statsSummary.recentSessions
+            .filter { idSet.contains($0.volumeId) }
+            .reduce(0) { $0 + $1.activeSeconds }
+    }
+}
+
+private struct CollectionExplorerView: View {
+    @Environment(AppState.self) private var appState
+    let collection: CollectionItem
+    @State private var selectedDetails: LibraryItemDetails?
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 16),
+        GridItem(.flexible(), spacing: 16)
+    ]
+
+    private var seriesInCollection: [Series] {
+        appState.seriesList.filter { $0.collectionId == collection.id }
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 22) {
+                ForEach(seriesInCollection) { series in
+                    let vols = appState.volumes
+                        .filter { $0.seriesId == series.id }
+                        .sorted(by: { $0.displayOrder < $1.displayOrder })
+                    let covers = vols.prefix(3).map { $0.coverPath ?? $0.thumbnailPath }
+
+                    NavigationLink {
+                        SeriesVolumesGridView(series: series)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            StackedFolderCover(coverPaths: covers)
+                                .aspectRatio(2 / 3, contentMode: .fit)
+                                .padding(.top, 10)
+                            Text(series.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(vols.count == 1 ? "1 título" : "\(vols.count) títulos")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            let idSet = Set(vols.map(\.id))
+                            let secs = appState.statsSummary.recentSessions
+                                .filter { idSet.contains($0.volumeId) }
+                                .reduce(0) { $0 + $1.activeSeconds }
+                            selectedDetails = LibraryItemDetails(
+                                title: series.title,
+                                kind: "Manga / Serie",
+                                sizeBytes: vols.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                importedAt: series.createdAtUtc,
+                                readingSeconds: secs,
+                                extraLabel: "Tomos",
+                                extraValue: "\(vols.count)",
+                                coverPath: covers.first ?? nil
+                            )
+                        } label: {
+                            Label("Ver detalles", systemImage: "info.circle")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .navigationTitle(collection.name)
+        .sheet(item: $selectedDetails) { details in
+            LibraryDetailsSheet(details: details)
+        }
+    }
+}
+
+private struct SeriesVolumesGridView: View {
+    @Environment(AppState.self) private var appState
+    let series: Series
+    @State private var selectedDetails: LibraryItemDetails?
+    @State private var volumeToDelete: Volume?
+    @State private var volumeToRelink: Volume?
+    @State private var volumeToReorder: Volume?
+    @State private var manualOrderText: String = ""
+    @State private var showRelinkImporter = false
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 16),
+        GridItem(.flexible(), spacing: 16)
+    ]
+
+    private var volumes: [Volume] {
+        appState.volumes
+            .filter { $0.seriesId == series.id }
+            .sorted(by: { $0.displayOrder < $1.displayOrder })
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 22) {
+                ForEach(volumes) { volume in
+                    let size = fileSizeBytes(for: volume.localPath)
+                    let sizeLabel = size > 0 ? formatByteSize(size) : "En la nube"
+                    let pagesLabel = volume.pageCount > 0 ? "\(volume.pageCount) páginas" : volume.format.rawValue
+
+                    Button {
+                        appState.openReader(for: volume)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 7) {
+                            CoverImageView(path: volume.coverPath ?? volume.thumbnailPath)
+                                .aspectRatio(2 / 3, contentMode: .fill)
+                                .frame(maxWidth: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .shadow(color: .black.opacity(0.22), radius: 7, x: 0, y: 4)
+
+                            Text(volume.volumeLabel ?? volume.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+
+                            Text("\(sizeLabel) · \(pagesLabel)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            appState.openReader(for: volume)
+                        } label: {
+                            Label("Leer", systemImage: "book.open")
+                        }
+
+                        Button {
+                            let secs = appState.statsSummary.recentSessions
+                                .filter { $0.volumeId == volume.id }
+                                .reduce(0) { $0 + $1.activeSeconds }
+                            selectedDetails = LibraryItemDetails(
+                                title: volume.volumeLabel ?? volume.title,
+                                kind: "Tomo (\(volume.format.rawValue))",
+                                sizeBytes: size,
+                                importedAt: volume.sync.updatedAtUtc,
+                                readingSeconds: secs,
+                                extraLabel: "Páginas",
+                                extraValue: "\(volume.pageCount)",
+                                coverPath: volume.coverPath ?? volume.thumbnailPath
+                            )
+                        } label: {
+                            Label("Ver detalles", systemImage: "info.circle")
+                        }
+
+                        Menu("Asignar a carpeta") {
+                            Button("Sin carpeta") {
+                                Task { await appState.assignVolume(volume, toCollectionId: nil) }
+                            }
+                            ForEach(appState.collections) { col in
+                                Button(col.name) {
+                                    Task { await appState.assignVolume(volume, toCollectionId: col.id) }
+                                }
+                            }
+                        }
+
+                        Button {
+                            volumeToRelink = volume
+                            showRelinkImporter = true
+                        } label: {
+                            Label("Reubicar archivo", systemImage: "folder")
+                        }
+
+                        Button {
+                            volumeToReorder = volume
+                            manualOrderText = String(volume.displayOrder)
+                        } label: {
+                            Label("Corregir orden", systemImage: "arrow.up.arrow.down")
+                        }
+
+                        Button {
+                            Task { await appState.copyToManagedLibrary(volume) }
+                        } label: {
+                            Label("Copiar a biblioteca administrada", systemImage: "doc.on.doc")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            volumeToDelete = volume
+                        } label: {
+                            Label("Eliminar de la biblioteca", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .navigationTitle(series.title)
+        .sheet(item: $selectedDetails) { details in
+            LibraryDetailsSheet(details: details)
         }
         .confirmationDialog(
             "¿Eliminar de la biblioteca?",
@@ -521,56 +871,6 @@ public struct LibraryView: View {
             guard case .success(let urls) = result, let url = urls.first, let vol = volumeToRelink else { return }
             Task { await appState.relinkVolume(vol, newURL: url) }
             volumeToRelink = nil
-        }
-    }
-
-    private func collectionChip(title: String, id: UUID?) -> some View {
-        let isSelected = selectedCollectionId == id
-        return Button(title) {
-            selectedCollectionId = id
-        }
-        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(isSelected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
-        .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-    }
-
-    private func volumeRow(_ volume: Volume) -> some View {
-        HStack(spacing: 12) {
-            CoverImageView(path: volume.thumbnailPath ?? volume.coverPath)
-                .frame(width: 44, height: 66)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(appState.seriesTitle(for: volume))
-                    .font(.subheadline.weight(.semibold))
-                Text(volume.volumeLabel ?? volume.title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    Text(volume.format.rawValue)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    if volume.isMissing {
-                        Text("Archivo faltante")
-                            .font(.caption2)
-                            .foregroundStyle(.red)
-                    } else if volume.needsOrderReview {
-                        Text("Revisar orden")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-
-            Spacer()
-
-            if let prog = appState.progressByVolumeId[volume.id] {
-                Text("\(Int(prog.completionPercent.rounded())) %")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 }
