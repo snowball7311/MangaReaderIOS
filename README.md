@@ -48,7 +48,7 @@ MangaReader está diseñado desde cero como un **ecosistema multiplataforma**, n
 - Funciona **offline-first**: podés leer sin conexión y los cambios se fusionan cuando vuelve internet usando claves deterministas (`contentHash → fileHash → id`).
 - **Estado actual:**
   - ✅ **iOS** — Disponible y compilando vía GitHub Actions (`.ipa` sin firmar).
-  - 🚧 **Windows Desktop** — *Próximamente* (compartiendo el mismo contrato de sincronización y huellas de contenido).
+  - 🚧 **Windows Desktop** — *Próximamente*.
 
 ## 🏗️ Arquitectura del proyecto
 
@@ -63,13 +63,9 @@ El código está modularizado en Swift Package Manager dentro de `Packages/Manga
 | `Sync` | Contrato plano v1 y sincronización con Google Drive `appDataFolder`. |
 | `AppUI` | Vistas SwiftUI, `AppState`, lector, biblioteca, estadísticas, perfil y ajustes. |
 
-## 🛠️ Compilación (sin Mac)
+## 🛠️ proyecto compilado
 
-El proyecto está preparado para compilarse automáticamente en **GitHub Actions** y generar el archivo `.ipa` listo para *sideloading*.
-
-1. Hacé push de tus cambios a `main`.
-2. Ejecutá el workflow **Build Unsigned IPA (Release)** desde la pestaña **Actions**.
-3. Descargá el artefacto generado.
+Revisa releases.
 
 > **Nota sobre Google Sign-In:** para usar la sincronización con tu propia cuenta, configurá tu `Client ID` de iOS en el plist correspondiente del proyecto.
 
