@@ -14,9 +14,9 @@ SWIFT_VERSION = 6.2
 SWIFT_STRICT_CONCURRENCY = complete
 ENABLE_USER_SCRIPT_SANDBOXING = YES
 
-// Google OAuth iOS (placeholders seguros — sobrescribir en Config/Local.xcconfig)
-GOOGLE_CLIENT_ID = YOUR_GOOGLE_IOS_CLIENT_ID.apps.googleusercontent.com
-GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.YOUR_GOOGLE_IOS_CLIENT_ID
+// Google OAuth iOS (identificadores públicos sin client_secret; sobrescribibles en Config/Local.xcconfig)
+GOOGLE_CLIENT_ID = 693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3.apps.googleusercontent.com
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3
 
 // Parámetros de miniaturas/portadas JPEG
 COVER_JPEG_QUALITY = 0.82

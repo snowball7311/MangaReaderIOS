@@ -46,8 +46,7 @@ jobs:
           EOF
             echo "Local.xcconfig generado desde GitHub Secrets."
           else
-            echo "::error::Faltan GOOGLE_CLIENT_ID o GOOGLE_REVERSED_CLIENT_ID en GitHub Secrets (Settings -> Secrets and variables -> Actions)."
-            exit 1
+            echo "Sin secrets en GitHub; se usan los valores públicos de Config/Base.xcconfig."
           fi
 
       - name: Generate Xcode project
