@@ -880,13 +880,13 @@ public final class AppState {
         }
     }
 
-    private static func formatISODate(_ date: Date) -> String {
+    nonisolated private static func formatISODate(_ date: Date) -> String {
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return fmt.string(from: date)
     }
 
-    private static func parseISODate(_ raw: String?) -> Date? {
+    nonisolated private static func parseISODate(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
