@@ -1,0 +1,14 @@
+// Local.xcconfig.example
+// Duplicá este archivo como Config/Local.xcconfig (ignorado por Git)
+// y completá tus credenciales reales de Google Cloud Console (tipo de cliente: iOS).
+
+// Ejemplo: 1234567890-abc123def456.apps.googleusercontent.com
+GOOGLE_CLIENT_ID = 000000000000-replace-with-your-ios-client-id.apps.googleusercontent.com
+
+// Invertido exacto del Client ID (se usa como URL Scheme para el callback OAuth)
+// Ejemplo: com.googleusercontent.apps.1234567890-abc123def456
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.000000000000-replace-with-your-ios-client-id
+
+// Opcional: calidad y tamaño máximo de portadas JPEG (0.1 a 1.0 / px)
+COVER_JPEG_QUALITY = 0.82
+COVER_MAX_DIMENSION = 1024

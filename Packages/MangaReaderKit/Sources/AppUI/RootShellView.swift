@@ -1,0 +1,84 @@
+import Core
+import SwiftUI
+
+/// Native iOS 26 4-tab `TabView` wired to `AppState`.
+/// Guarantees that tapping Inicio while inside `ProfileView` or `StatsView` always resets `homePath`.
+public struct RootShellView: View {
+    @State private var appState = AppState()
+    @Environment(\.scenePhase) private var scenePhase
+
+    public init() {}
+
+    public var body: some View {
+        @Bindable var state = appState
+
+        TabView(selection: Binding(
+            get: { appState.selectedTab },
+            set: { newTab in
+                if newTab == .home {
+                    appState.resetHomeAndSelect()
+                } else {
+                    appState.selectedTab = newTab
+                }
+            }
+        )) {
+            Tab("Inicio", systemImage: "books.vertical", value: .home) {
+                NavigationStack(path: $state.homePath) {
+                    HomeView()
+                        .navigationDestination(for: HomeRoute.self) { route in
+                            switch route {
+                            case .profile: ProfileView()
+                            case .stats: StatsView()
+                            }
+                        }
+                }
+            }
+
+            Tab("Biblioteca", systemImage: "square.grid.2x2", value: .library) {
+                NavigationStack {
+                    LibraryView()
+                }
+            }
+
+            Tab("Importar", systemImage: "square.and.arrow.down", value: .importFiles) {
+                NavigationStack {
+                    ImportView()
+                }
+            }
+
+            Tab("Configuración", systemImage: "gearshape", value: .settings) {
+                NavigationStack {
+                    SettingsView()
+                }
+            }
+        }
+        .environment(appState)
+        .preferredColorScheme(appState.themeMode.colorScheme)
+        .fullScreenCover(item: $state.activeReaderVolume) { volume in
+            ReaderView(volume: volume, openingCover: appState.activeReaderOpeningCover)
+                .environment(appState)
+        }
+        .alert(
+            "Aviso",
+            isPresented: Binding(
+                get: { appState.errorAlertMessage != nil },
+                set: { if !$0 { appState.errorAlertMessage = nil } }
+            )
+        ) {
+            Button("Aceptar", role: .cancel) {
+                appState.errorAlertMessage = nil
+            }
+        } message: {
+            Text(appState.errorAlertMessage ?? "")
+        }
+        .task {
+            await appState.bootstrap()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            appState.handleScenePhase(newPhase)
+        }
+        .onOpenURL { url in
+            appState.handleOpenURL(url)
+        }
+    }
+}

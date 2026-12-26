@@ -1,0 +1,42 @@
+# Xcode & Swift
+build/
+DerivedData/
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+*.moved-aside
+*.xccheckout
+*.xcscmblueprint
+*.xcodeproj/
+*.xcworkspace/
+!Packages/MangaReaderKit/Package.swift
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/**/Package.resolved
+
+# Local Secrets & Config
+Config/Local.xcconfig
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+.env
+.env.*
+
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Test artifacts & logs
+*.xcresult
+*.log

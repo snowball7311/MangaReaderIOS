@@ -1,0 +1,235 @@
+import Core
+import PhotosUI
+import SwiftUI
+import UIKit
+
+// MARK: - Top-right Liquid Glass Profile Menu Button (exact 3 options)
+
+public struct ProfileMenuButton: View {
+    @Environment(AppState.self) private var appState
+
+    public init() {}
+
+    public var body: some View {
+        Menu {
+            Button {
+                appState.openProfile()
+            } label: {
+                Label("Administrar perfil", systemImage: "person.crop.circle")
+            }
+
+            Button {
+                appState.openStats()
+            } label: {
+                Label("Estadísticas de lectura", systemImage: "chart.bar")
+            }
+
+            Button {
+                appState.openAccountSettings()
+            } label: {
+                Label("Configuración de la cuenta", systemImage: "gearshape")
+            }
+        } label: {
+            avatarLabel
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.interactive(), in: Circle())
+        }
+        .accessibilityLabel("Perfil")
+    }
+
+    @ViewBuilder
+    private var avatarLabel: some View {
+        if let path = appState.currentProfile?.avatarPath,
+           let uiImage = UIImage(contentsOfFile: path) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+                .clipShape(Circle())
+        } else {
+            let initial = String((appState.currentProfile?.displayName ?? "I").prefix(1)).uppercased()
+            ZStack(alignment: .bottomTrailing) {
+                Text(initial)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Circle()
+                    .fill(appState.currentProfile?.provider == .google ? Color.blue : Color.secondary)
+                    .frame(width: 9, height: 9)
+                    .offset(x: 3, y: 3)
+            }
+        }
+    }
+}
+
+// MARK: - Dedicated ProfileView (NOT in TabView)
+
+public struct ProfileView: View {
+    @Environment(AppState.self) private var appState
+    @State private var displayName: String = ""
+    @State private var bio: String = ""
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var localAvatarPath: String?
+
+    public init() {}
+
+    public var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 16) {
+                    avatarPreview
+                        .frame(width: 72, height: 72)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                            Text("Cambiar foto")
+                        }
+                        .buttonStyle(.glass)
+
+                        if localAvatarPath != nil || appState.currentProfile?.avatarPath != nil {
+                            Button("Quitar foto", role: .destructive) {
+                                localAvatarPath = ""
+                            }
+                            .font(.footnote)
+                        }
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+
+            Section("Perfil personal") {
+                TextField("Nombre visible", text: $displayName)
+                TextField("Descripción / bio", text: $bio, axis: .vertical)
+                    .lineLimit(3...6)
+            }
+
+            Section("Cuenta") {
+                LabeledContent("Proveedor", value: appState.currentProfile?.provider == .google ? "Google" : "Invitado")
+                if let email = appState.currentProfile?.email, !email.isEmpty {
+                    LabeledContent("Correo", value: email)
+                }
+            }
+
+            Section {
+                Button("Guardar cambios") {
+                    Task {
+                        let resolvedAvatar: String? = (localAvatarPath == "") ? nil : (localAvatarPath ?? appState.currentProfile?.avatarPath)
+                        await appState.updateLocalProfile(displayName: displayName, bio: bio, avatarPath: resolvedAvatar)
+                    }
+                }
+                .buttonStyle(.glassProminent)
+            }
+        }
+        .navigationTitle("Administrar perfil")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            displayName = appState.currentProfile?.displayName ?? "Invitado"
+            bio = appState.currentProfile?.bio ?? ""
+            localAvatarPath = appState.currentProfile?.avatarPath
+        }
+        .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    let folder = appState.currentProfile?.storageFolderName ?? "guest"
+                    let avatarsDir = appState.storageRootURL
+                        .appendingPathComponent("profiles", isDirectory: true)
+                        .appendingPathComponent(folder, isDirectory: true)
+                    try? FileManager.default.createDirectory(at: avatarsDir, withIntermediateDirectories: true)
+                    let filename = "avatar_\(Int(Date().timeIntervalSince1970)).jpg"
+                    let targetURL = avatarsDir.appendingPathComponent(filename)
+                    try? data.write(to: targetURL, options: [.atomic])
+                    localAvatarPath = targetURL.path
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var avatarPreview: some View {
+        let activePath = (localAvatarPath?.isEmpty == false) ? localAvatarPath : appState.currentProfile?.avatarPath
+        if let path = activePath, let uiImage = UIImage(contentsOfFile: path) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+                .clipShape(Circle())
+        } else {
+            Circle()
+                .fill(.quaternary)
+                .overlay {
+                    Image(systemName: "person.fill")
+                        .font(.title)
+                        .foregroundStyle(.secondary)
+                }
+        }
+    }
+}
+
+// MARK: - Dedicated StatsView (NOT in TabView)
+
+public struct StatsView: View {
+    @Environment(AppState.self) private var appState
+
+    public init() {}
+
+    public var body: some View {
+        List {
+            Section("Resumen") {
+                LabeledContent("Tiempo total de lectura", value: formatDuration(appState.statsSummary.totalActiveSeconds))
+                LabeledContent("Sesiones registradas", value: "\(appState.statsSummary.totalSessions)")
+            }
+
+            if !appState.statsSummary.byCollection.isEmpty {
+                Section("Por colección / carpeta") {
+                    ForEach(appState.statsSummary.byCollection, id: \.collectionName) { row in
+                        LabeledContent(row.collectionName) {
+                            Text("\(formatDuration(row.totalActiveSeconds)) · \(row.sessionCount) ses.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if !appState.statsSummary.bySeries.isEmpty {
+                Section("Por manga / serie") {
+                    ForEach(appState.statsSummary.bySeries, id: \.seriesId) { row in
+                        LabeledContent(row.seriesTitle) {
+                            Text("\(formatDuration(row.totalActiveSeconds)) · \(row.sessionCount) ses.")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if !appState.statsSummary.recentSessions.isEmpty {
+                Section("Historial reciente") {
+                    ForEach(appState.statsSummary.recentSessions) { session in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(session.startedAtUtc.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.subheadline)
+                                Text(session.endReason.rawValue)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(formatDuration(session.activeSeconds))
+                                .font(.subheadline.monospacedDigit())
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Estadísticas de lectura")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await appState.refreshAll()
+        }
+    }
+
+    private func formatDuration(_ seconds: Int) -> String {
+        let h = seconds / 3600
+        let m = (seconds % 3600) / 60
+        if h > 0 { return "\(h) h \(m) min" }
+        if m > 0 { return "\(m) min" }
+        return "\(seconds) s"
+    }
+}

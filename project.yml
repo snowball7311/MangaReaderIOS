@@ -1,0 +1,78 @@
+name: MangaReader
+options:
+  bundleIdPrefix: com.erick
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  generateEmptyDirectories: true
+
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.2"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+    CODE_SIGN_STYLE: Automatic
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_TESTABILITY: YES
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+  configs:
+    Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG
+      SWIFT_OPTIMIZATION_LEVEL: -Onone
+      ONLY_ACTIVE_ARCH: YES
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -O
+      SWIFT_COMPILATION_MODE: wholemodule
+      VALIDATE_PRODUCT: YES
+
+packages:
+  MangaReaderKit:
+    path: Packages/MangaReaderKit
+
+targets:
+  MangaReaderApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: MangaReaderApp
+        excludes:
+          - "**/*.md"
+    info:
+      path: MangaReaderApp/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: MangaReader
+        PRODUCT_BUNDLE_IDENTIFIER: com.erick.mangareader
+        INFOPLIST_FILE: MangaReaderApp/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_ASSET_PATHS: ""
+        LD_RUNPATH_SEARCH_PATHS:
+          - $(inherited)
+          - "@executable_path/Frameworks"
+    dependencies:
+      - package: MangaReaderKit
+        product: Core
+      - package: MangaReaderKit
+        product: Data
+      - package: MangaReaderKit
+        product: Documents
+      - package: MangaReaderKit
+        product: Auth
+      - package: MangaReaderKit
+        product: Sync
+      - package: MangaReaderKit
+        product: AppUI
+    scheme:
+      testTargets: []
+      gatherCoverageData: false
+      commandLineArguments: {}

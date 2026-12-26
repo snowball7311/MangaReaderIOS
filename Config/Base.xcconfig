@@ -1,0 +1,30 @@
+// Base.xcconfig — Configuración compartida para todos los esquemas (segura para Git).
+// Copiá Config/Local.xcconfig.example a Config/Local.xcconfig para sobrescribir valores locales.
+
+// Identidad de la app
+PRODUCT_NAME = MangaReader
+PRODUCT_BUNDLE_IDENTIFIER = com.erick.mangareader
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+
+// Plataformas y Swift
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+TARGETED_DEVICE_FAMILY = 1
+SWIFT_VERSION = 6.2
+SWIFT_STRICT_CONCURRENCY = complete
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+// Google OAuth iOS (placeholders seguros — sobrescribir en Config/Local.xcconfig)
+GOOGLE_CLIENT_ID = YOUR_GOOGLE_IOS_CLIENT_ID.apps.googleusercontent.com
+GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.YOUR_GOOGLE_IOS_CLIENT_ID
+
+// Parámetros de miniaturas/portadas JPEG
+COVER_JPEG_QUALITY = 0.82
+COVER_MAX_DIMENSION = 1024
+
+// Info.plist
+INFOPLIST_FILE = MangaReaderApp/Info.plist
+GENERATE_INFOPLIST_FILE = NO
+
+// Include opcional de secretos locales (no falla si el archivo no existe)
+#include? "Local.xcconfig"
