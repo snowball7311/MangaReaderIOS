@@ -37,10 +37,26 @@ public protocol SeriesRepository: Sendable {
 
 public protocol VolumeRepository: Sendable {
     func fetchBySeries(seriesId: UUID, includeDeleted: Bool) async throws -> [Volume]
+    func fetchAll(includeDeleted: Bool) async throws -> [Volume]
     func fetchById(_ id: UUID) async throws -> Volume?
     func fetchByFileHash(_ fileHash: String) async throws -> [Volume]
+    func fetchByContentHash(_ contentHash: String) async throws -> [Volume]
     func fetchNextVolume(after volume: Volume) async throws -> Volume?
     func upsert(_ volume: Volume) async throws
+    func attachLocalFile(
+        id: UUID,
+        localPath: String,
+        localBookmarkData: Data?,
+        fileHash: String,
+        contentHash: String,
+        pageHashesJson: String?,
+        perceptualHashesJson: String?,
+        format: DocumentFormat,
+        pageCount: Int,
+        coverPath: String?,
+        thumbnailPath: String?,
+        deviceId: String
+    ) async throws
     func updateDisplayOrder(id: UUID, newOrder: Double, label: String?, needsOrderReview: Bool, deviceId: String) async throws
     func markMissing(id: UUID, isMissing: Bool, deviceId: String) async throws
     func softDelete(id: UUID, at deletedAt: Date, deviceId: String) async throws

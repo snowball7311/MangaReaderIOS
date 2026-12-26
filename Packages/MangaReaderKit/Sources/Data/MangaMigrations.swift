@@ -160,6 +160,20 @@ public enum MangaMigrations {
             try db.create(index: "idx_preferences_scope", on: "Preferences", columns: ["scope"])
         }
 
+        migrator.registerMigration("v2_add_content_fingerprints") { db in
+            let cols = try Row.fetchAll(db, sql: "PRAGMA table_info(Volumes)").compactMap { $0["name"] as String? }
+            if !cols.contains("contentHash") {
+                try db.execute(sql: "ALTER TABLE Volumes ADD COLUMN contentHash TEXT NOT NULL DEFAULT ''")
+            }
+            if !cols.contains("pageHashesJson") {
+                try db.execute(sql: "ALTER TABLE Volumes ADD COLUMN pageHashesJson TEXT")
+            }
+            if !cols.contains("perceptualHashesJson") {
+                try db.execute(sql: "ALTER TABLE Volumes ADD COLUMN perceptualHashesJson TEXT")
+            }
+            try db.execute(sql: "CREATE INDEX IF NOT EXISTS idx_volumes_content_hash ON Volumes (contentHash)")
+        }
+
         return migrator
     }
 }

@@ -278,16 +278,33 @@ public final class AppState {
                 Task { [weak self] in
                     await self?.refreshGoogleAvatarIfNeeded()
                     await self?.syncWithGoogleDrive(force: true)
+                    await self?.scanDropFolderIfNeeded()
                 }
             } else {
                 let (profile, pool) = try await manager.switchToGuestProfile()
                 await attachActiveDatabase(profile: profile, pool: pool)
                 _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
                 await refreshAll()
+                Task { [weak self] in
+                    await self?.scanDropFolderIfNeeded()
+                }
             }
         } catch {
             await LocalErrorLogger.shared.log("Bootstrap falló: \(error.localizedDescription)", context: "AppState")
             errorAlertMessage = "No se pudo inicializar la base de datos: \(error.localizedDescription)"
+        }
+    }
+
+    public func scanDropFolderIfNeeded() async {
+        guard let importService else { return }
+        await importService.ensureDropFolderExists()
+        let report = await importService.scanDropFolder(defaultDirection: defaultReadingDirection)
+        let importedOrLinked = report.results.filter { !$0.isDuplicate && $0.possibleMatchMessage == nil }
+        if !importedOrLinked.isEmpty {
+            await refreshAll()
+            if currentProfile?.provider == .google {
+                await syncWithGoogleDrive(force: true)
+            }
         }
     }
 
@@ -437,8 +454,9 @@ public final class AppState {
             }
         case .active:
             activityMonitor.registerUserInteraction()
-            if currentProfile?.provider == .google {
-                Task { [weak self] in
+            Task { [weak self] in
+                await self?.scanDropFolderIfNeeded()
+                if self?.currentProfile?.provider == .google {
                     await self?.syncWithGoogleDrive(force: false)
                 }
             }
@@ -647,11 +665,14 @@ public final class AppState {
 
             let volumeRows = try Row.fetchAll(db, sql: "SELECT * FROM Volumes")
             var hashByVolumeId: [String: String] = [:]
+            var contentHashByVolumeId: [String: String] = [:]
             let volumes: [SyncVolumeDTO] = volumeRows.compactMap { row in
                 guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
                       let sStr: String = row["seriesId"], let sId = UUID(uuidString: sStr) else { return nil }
                 let fileHash = ((row["fileHash"] as String?) ?? "").lowercased()
+                let contentHash = ((row["contentHash"] as String?) ?? "").lowercased()
                 hashByVolumeId[idStr.lowercased()] = fileHash
+                contentHashByVolumeId[idStr.lowercased()] = contentHash
                 let item = Volume(
                     id: id,
                     seriesId: sId,
@@ -659,6 +680,9 @@ public final class AppState {
                     displayOrder: row["displayOrder"] ?? 0,
                     volumeLabel: row["volumeLabel"],
                     fileHash: fileHash,
+                    contentHash: contentHash,
+                    pageHashesJson: row["pageHashesJson"],
+                    perceptualHashesJson: row["perceptualHashesJson"],
                     format: DocumentFormat(rawValue: row["format"] ?? "UNKNOWN") ?? .unknown,
                     pageCount: row["pageCount"] ?? 0,
                     needsOrderReview: row["needsOrderReview"] ?? false,
@@ -678,6 +702,7 @@ public final class AppState {
                 guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
                       let vStr: String = row["volumeId"], let vId = UUID(uuidString: vStr) else { return nil }
                 let hash = hashByVolumeId[vStr.lowercased()] ?? ""
+                let ch = contentHashByVolumeId[vStr.lowercased()] ?? ""
                 let item = ReadingProgress(
                     id: id,
                     volumeId: vId,
@@ -695,7 +720,7 @@ public final class AppState {
                         syncVersion: row["syncVersion"] ?? 1
                     )
                 )
-                return SyncReadingProgressDTO(from: item, fileHash: hash)
+                return SyncReadingProgressDTO(from: item, fileHash: hash, contentHash: ch)
             }
 
             let sessionRows = try Row.fetchAll(db, sql: "SELECT * FROM ReadingSessions")
@@ -703,6 +728,7 @@ public final class AppState {
                 guard let idStr: String = row["id"], let id = UUID(uuidString: idStr),
                       let vStr: String = row["volumeId"], let vId = UUID(uuidString: vStr) else { return nil }
                 let hash = hashByVolumeId[vStr.lowercased()] ?? ""
+                let ch = contentHashByVolumeId[vStr.lowercased()] ?? ""
                 let item = ReadingSession(
                     id: id,
                     volumeId: vId,
@@ -712,7 +738,7 @@ public final class AppState {
                     activeSeconds: row["activeSeconds"] ?? 0,
                     endReason: SessionEndReason(rawValue: row["endReason"] ?? "Closed") ?? .closed
                 )
-                return SyncReadingSessionDTO(from: item, fileHash: hash)
+                return SyncReadingSessionDTO(from: item, fileHash: hash, contentHash: ch)
             }
 
             return SyncPayloadV1(
@@ -774,58 +800,96 @@ public final class AppState {
                 )
             }
 
+            var volumeIdByContentHash: [String: String] = [:]
             var volumeIdByHash: [String: String] = [:]
             var volumeIdByRemoteId: [String: String] = [:]
-            let existingVols = try Row.fetchAll(db, sql: "SELECT id, fileHash FROM Volumes")
+            let existingVols = try Row.fetchAll(db, sql: "SELECT id, fileHash, contentHash FROM Volumes")
             for row in existingVols {
                 if let id: String = row["id"] {
                     let h = ((row["fileHash"] as String?) ?? "").lowercased()
+                    let ch = ((row["contentHash"] as String?) ?? "").lowercased()
                     volumeIdByRemoteId[id.lowercased()] = id
                     if !h.isEmpty { volumeIdByHash[h] = id }
+                    if !ch.isEmpty { volumeIdByContentHash[ch] = id }
                 }
             }
 
             for v in merged.volumes {
                 let hashKey = v.fileHash.lowercased()
-                let targetId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[v.id.lowercased()]
+                let contentKey = (v.contentHash ?? "").lowercased()
+                let pHashesJson: String?
+                if let arr = v.perceptualHashes, !arr.isEmpty,
+                   let data = try? JSONEncoder().encode(arr) {
+                    pHashesJson = String(data: data, encoding: .utf8)
+                } else {
+                    pHashesJson = nil
+                }
+
+                let targetId = (!contentKey.isEmpty ? volumeIdByContentHash[contentKey] : nil)
+                    ?? (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil)
+                    ?? volumeIdByRemoteId[v.id.lowercased()]
+
                 if let existingId = targetId {
                     try db.execute(sql: """
                         UPDATE Volumes SET
-                            title = ?, displayOrder = ?, volumeLabel = ?, format = ?, pageCount = ?,
-                            needsOrderReview = ?, updatedAtUtc = ?, deletedAtUtc = ?,
-                            lastModifiedByDeviceId = ?, syncVersion = ?
-                        WHERE id = ? AND updatedAtUtc <= ?
+                            title = CASE WHEN updatedAtUtc <= ? THEN ? ELSE title END,
+                            displayOrder = CASE WHEN updatedAtUtc <= ? THEN ? ELSE displayOrder END,
+                            volumeLabel = CASE WHEN updatedAtUtc <= ? THEN ? ELSE volumeLabel END,
+                            contentHash = CASE WHEN ? != '' AND contentHash = '' THEN ? ELSE contentHash END,
+                            perceptualHashesJson = COALESCE(perceptualHashesJson, ?),
+                            format = CASE WHEN updatedAtUtc <= ? THEN ? ELSE format END,
+                            pageCount = CASE WHEN ? > 0 AND pageCount = 0 THEN ? WHEN updatedAtUtc <= ? THEN ? ELSE pageCount END,
+                            needsOrderReview = CASE WHEN updatedAtUtc <= ? THEN ? ELSE needsOrderReview END,
+                            updatedAtUtc = CASE WHEN updatedAtUtc <= ? THEN ? ELSE updatedAtUtc END,
+                            deletedAtUtc = CASE WHEN updatedAtUtc <= ? THEN ? ELSE deletedAtUtc END,
+                            lastModifiedByDeviceId = CASE WHEN updatedAtUtc <= ? THEN ? ELSE lastModifiedByDeviceId END,
+                            syncVersion = CASE WHEN updatedAtUtc <= ? THEN ? ELSE syncVersion END
+                        WHERE id = ?
                         """,
                         arguments: [
-                            v.title, v.displayOrder, v.volumeLabel, v.format, v.pageCount,
-                            v.needsOrderReview, formatISODate(v.updatedAtUtc),
-                            v.deletedAtUtc.map(formatISODate), v.lastModifiedByDeviceId, v.syncVersion,
-                            existingId, formatISODate(v.updatedAtUtc)
+                            formatISODate(v.updatedAtUtc), v.title,
+                            formatISODate(v.updatedAtUtc), v.displayOrder,
+                            formatISODate(v.updatedAtUtc), v.volumeLabel,
+                            contentKey, contentKey,
+                            pHashesJson,
+                            formatISODate(v.updatedAtUtc), v.format,
+                            v.pageCount, v.pageCount, formatISODate(v.updatedAtUtc), v.pageCount,
+                            formatISODate(v.updatedAtUtc), v.needsOrderReview,
+                            formatISODate(v.updatedAtUtc), formatISODate(v.updatedAtUtc),
+                            formatISODate(v.updatedAtUtc), v.deletedAtUtc.map(formatISODate),
+                            formatISODate(v.updatedAtUtc), v.lastModifiedByDeviceId,
+                            formatISODate(v.updatedAtUtc), v.syncVersion,
+                            existingId
                         ]
                     )
                     volumeIdByRemoteId[v.id.lowercased()] = existingId
                     if !hashKey.isEmpty { volumeIdByHash[hashKey] = existingId }
+                    if !contentKey.isEmpty { volumeIdByContentHash[contentKey] = existingId }
                 } else {
                     let newId = v.id.lowercased()
                     try db.execute(sql: """
-                        INSERT INTO Volumes (id, seriesId, title, displayOrder, volumeLabel, fileHash, format, pageCount, needsOrderReview, isMissing, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+                        INSERT INTO Volumes (id, seriesId, title, displayOrder, volumeLabel, fileHash, contentHash, perceptualHashesJson, format, pageCount, needsOrderReview, isMissing, updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
                         """,
                         arguments: [
                             newId, v.seriesId.lowercased(), v.title, v.displayOrder, v.volumeLabel,
-                            hashKey, v.format, v.pageCount, v.needsOrderReview,
+                            hashKey, contentKey, pHashesJson, v.format, v.pageCount, v.needsOrderReview,
                             formatISODate(v.updatedAtUtc), v.deletedAtUtc.map(formatISODate),
                             v.lastModifiedByDeviceId, v.syncVersion
                         ]
                     )
                     volumeIdByRemoteId[v.id.lowercased()] = newId
                     if !hashKey.isEmpty { volumeIdByHash[hashKey] = newId }
+                    if !contentKey.isEmpty { volumeIdByContentHash[contentKey] = newId }
                 }
             }
 
             for p in merged.progress {
                 let hashKey = p.fileHash.lowercased()
-                guard let localVolId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[p.volumeId.lowercased()] else {
+                let contentKey = (p.contentHash ?? "").lowercased()
+                guard let localVolId = (!contentKey.isEmpty ? volumeIdByContentHash[contentKey] : nil)
+                    ?? (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil)
+                    ?? volumeIdByRemoteId[p.volumeId.lowercased()] else {
                     continue
                 }
                 try db.execute(sql: """
@@ -857,7 +921,10 @@ public final class AppState {
 
             for sess in merged.sessions {
                 let hashKey = sess.fileHash.lowercased()
-                guard let localVolId = (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil) ?? volumeIdByRemoteId[sess.volumeId.lowercased()] else {
+                let contentKey = (sess.contentHash ?? "").lowercased()
+                guard let localVolId = (!contentKey.isEmpty ? volumeIdByContentHash[contentKey] : nil)
+                    ?? (!hashKey.isEmpty ? volumeIdByHash[hashKey] : nil)
+                    ?? volumeIdByRemoteId[sess.volumeId.lowercased()] else {
                     continue
                 }
                 try db.execute(sql: """

@@ -373,6 +373,15 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
         }
     }
 
+    public func fetchAll(includeDeleted: Bool = false) async throws -> [Volume] {
+        try await dbWriter.read { db in
+            let sql = includeDeleted
+                ? "SELECT * FROM Volumes"
+                : "SELECT * FROM Volumes WHERE deletedAtUtc IS NULL"
+            return try Row.fetchAll(db, sql: sql).compactMap(Self.mapVolume)
+        }
+    }
+
     public func fetchById(_ id: UUID) async throws -> Volume? {
         try await dbWriter.read { db in
             let row = try Row.fetchOne(db, sql: "SELECT * FROM Volumes WHERE id = ?", arguments: [id.uuidString.lowercased()])
@@ -384,8 +393,20 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
         try await dbWriter.read { db in
             let rows = try Row.fetchAll(
                 db,
-                sql: "SELECT * FROM Volumes WHERE fileHash = ? AND deletedAtUtc IS NULL",
-                arguments: [fileHash]
+                sql: "SELECT * FROM Volumes WHERE LOWER(fileHash) = ? AND deletedAtUtc IS NULL",
+                arguments: [fileHash.lowercased()]
+            )
+            return rows.compactMap(Self.mapVolume)
+        }
+    }
+
+    public func fetchByContentHash(_ contentHash: String) async throws -> [Volume] {
+        guard !contentHash.isEmpty else { return [] }
+        return try await dbWriter.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM Volumes WHERE LOWER(contentHash) = ? AND deletedAtUtc IS NULL",
+                arguments: [contentHash.lowercased()]
             )
             return rows.compactMap(Self.mapVolume)
         }
@@ -413,9 +434,10 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
                 sql: """
                 INSERT INTO Volumes (
                     id, seriesId, title, displayOrder, volumeLabel, localBookmarkData, localPath,
-                    fileHash, format, pageCount, needsOrderReview, isMissing, coverPath, thumbnailPath,
+                    fileHash, contentHash, pageHashesJson, perceptualHashesJson,
+                    format, pageCount, needsOrderReview, isMissing, coverPath, thumbnailPath,
                     updatedAtUtc, deletedAtUtc, lastModifiedByDeviceId, syncVersion
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     seriesId = excluded.seriesId,
                     title = excluded.title,
@@ -424,6 +446,9 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
                     localBookmarkData = excluded.localBookmarkData,
                     localPath = excluded.localPath,
                     fileHash = excluded.fileHash,
+                    contentHash = CASE WHEN excluded.contentHash != '' THEN excluded.contentHash ELSE Volumes.contentHash END,
+                    pageHashesJson = COALESCE(excluded.pageHashesJson, Volumes.pageHashesJson),
+                    perceptualHashesJson = COALESCE(excluded.perceptualHashesJson, Volumes.perceptualHashesJson),
                     format = excluded.format,
                     pageCount = excluded.pageCount,
                     needsOrderReview = excluded.needsOrderReview,
@@ -443,7 +468,10 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
                     volume.volumeLabel,
                     volume.localBookmarkData,
                     volume.localPath,
-                    volume.fileHash,
+                    volume.fileHash.lowercased(),
+                    volume.contentHash.lowercased(),
+                    volume.pageHashesJson,
+                    volume.perceptualHashesJson,
                     volume.format.rawValue,
                     volume.pageCount,
                     volume.needsOrderReview,
@@ -454,6 +482,60 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
                     ISO8601Codec.optionalString(from: volume.sync.deletedAtUtc),
                     volume.sync.lastModifiedByDeviceId,
                     volume.sync.syncVersion
+                ]
+            )
+        }
+    }
+
+    public func attachLocalFile(
+        id: UUID,
+        localPath: String,
+        localBookmarkData: Data?,
+        fileHash: String,
+        contentHash: String,
+        pageHashesJson: String?,
+        perceptualHashesJson: String?,
+        format: DocumentFormat,
+        pageCount: Int,
+        coverPath: String?,
+        thumbnailPath: String?,
+        deviceId: String = "local-device"
+    ) async throws {
+        let ts = ISO8601Codec.string(from: Date())
+        try await dbWriter.write { db in
+            try db.execute(
+                sql: """
+                UPDATE Volumes
+                SET localPath = ?,
+                    localBookmarkData = ?,
+                    fileHash = CASE WHEN ? != '' THEN ? ELSE fileHash END,
+                    contentHash = CASE WHEN ? != '' THEN ? ELSE contentHash END,
+                    pageHashesJson = COALESCE(?, pageHashesJson),
+                    perceptualHashesJson = COALESCE(?, perceptualHashesJson),
+                    format = ?,
+                    pageCount = CASE WHEN ? > 0 THEN ? ELSE pageCount END,
+                    isMissing = 0,
+                    coverPath = COALESCE(?, coverPath),
+                    thumbnailPath = COALESCE(?, thumbnailPath),
+                    updatedAtUtc = ?,
+                    lastModifiedByDeviceId = ?,
+                    syncVersion = syncVersion + 1
+                WHERE id = ?
+                """,
+                arguments: [
+                    localPath,
+                    localBookmarkData,
+                    fileHash.lowercased(), fileHash.lowercased(),
+                    contentHash.lowercased(), contentHash.lowercased(),
+                    pageHashesJson,
+                    perceptualHashesJson,
+                    format.rawValue,
+                    pageCount, pageCount,
+                    coverPath,
+                    thumbnailPath,
+                    ts,
+                    deviceId,
+                    id.uuidString.lowercased()
                 ]
             )
         }
@@ -528,6 +610,9 @@ public final class GRDBVolumeRepository: VolumeRepository, @unchecked Sendable {
             localBookmarkData: row["\(prefix)localBookmarkData"],
             localPath: row["\(prefix)localPath"],
             fileHash: fileHash,
+            contentHash: (row["\(prefix)contentHash"] as String?) ?? "",
+            pageHashesJson: row["\(prefix)pageHashesJson"],
+            perceptualHashesJson: row["\(prefix)perceptualHashesJson"],
             format: DocumentFormat(rawValue: formatRaw) ?? .unknown,
             pageCount: pageCount,
             needsOrderReview: needsReview,

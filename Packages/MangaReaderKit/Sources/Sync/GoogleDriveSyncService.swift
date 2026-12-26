@@ -91,6 +91,8 @@ public struct SyncVolumeDTO: Codable, Sendable, Equatable {
     public let displayOrder: Double
     public let volumeLabel: String?
     public let fileHash: String
+    public let contentHash: String?
+    public let perceptualHashes: [String]?
     public let format: String // "CBZ" | "CBR" | "PDF" | "UNKNOWN"
     public let pageCount: Int
     public let needsOrderReview: Bool
@@ -107,6 +109,15 @@ public struct SyncVolumeDTO: Codable, Sendable, Equatable {
         self.displayOrder = model.displayOrder
         self.volumeLabel = model.volumeLabel
         self.fileHash = model.fileHash.lowercased()
+        self.contentHash = model.contentHash.isEmpty ? nil : model.contentHash.lowercased()
+        if let json = model.perceptualHashesJson,
+           let data = json.data(using: .utf8),
+           let parsed = try? JSONDecoder().decode([String].self, from: data),
+           !parsed.isEmpty {
+            self.perceptualHashes = parsed
+        } else {
+            self.perceptualHashes = nil
+        }
         self.format = model.format.rawValue
         self.pageCount = model.pageCount
         self.needsOrderReview = model.needsOrderReview
@@ -122,6 +133,7 @@ public struct SyncReadingProgressDTO: Codable, Sendable, Equatable {
     public let id: String
     public let volumeId: String
     public let fileHash: String
+    public let contentHash: String?
     public let lastPageIndex: Int
     public let highestPageReached: Int
     public let totalPages: Int
@@ -134,10 +146,11 @@ public struct SyncReadingProgressDTO: Codable, Sendable, Equatable {
     public let lastModifiedByDeviceId: String
     public let syncVersion: Int
 
-    public init(from model: ReadingProgress, fileHash: String) {
+    public init(from model: ReadingProgress, fileHash: String, contentHash: String = "") {
         self.id = model.id.uuidString.lowercased()
         self.volumeId = model.volumeId.uuidString.lowercased()
         self.fileHash = fileHash.lowercased()
+        self.contentHash = contentHash.isEmpty ? nil : contentHash.lowercased()
         self.lastPageIndex = model.lastPageIndex
         self.highestPageReached = model.highestPageReached
         self.totalPages = model.totalPages
@@ -156,16 +169,18 @@ public struct SyncReadingSessionDTO: Codable, Sendable, Equatable {
     public let id: String
     public let volumeId: String
     public let fileHash: String
+    public let contentHash: String?
     public let startedAtUtc: Date
     public let lastHeartbeatUtc: Date
     public let endedAtUtc: Date?
     public let activeSeconds: Int
     public let endReason: String
 
-    public init(from model: ReadingSession, fileHash: String) {
+    public init(from model: ReadingSession, fileHash: String, contentHash: String = "") {
         self.id = model.id.uuidString.lowercased()
         self.volumeId = model.volumeId.uuidString.lowercased()
         self.fileHash = fileHash.lowercased()
+        self.contentHash = contentHash.isEmpty ? nil : contentHash.lowercased()
         self.startedAtUtc = model.startedAtUtc
         self.lastHeartbeatUtc = model.lastHeartbeatUtc
         self.endedAtUtc = model.endedAtUtc
@@ -184,8 +199,16 @@ public enum SyncMergeEngine {
             generatedAtUtc: Date(),
             collections: mergeByKey(local.collections, remote.collections, key: { $0.id.lowercased() }, updated: \.updatedAtUtc),
             series: mergeByKey(local.series, remote.series, key: { $0.id.lowercased() }, updated: \.updatedAtUtc),
-            volumes: mergeByKey(local.volumes, remote.volumes, key: { $0.fileHash.isEmpty ? $0.id.lowercased() : $0.fileHash.lowercased() }, updated: \.updatedAtUtc),
-            progress: mergeByKey(local.progress, remote.progress, key: { $0.fileHash.isEmpty ? $0.volumeId.lowercased() : $0.fileHash.lowercased() }, updated: \.updatedAtUtc),
+            volumes: mergeByKey(local.volumes, remote.volumes, key: {
+                if let ch = $0.contentHash, !ch.isEmpty { return "c:\(ch.lowercased())" }
+                if !$0.fileHash.isEmpty { return "f:\($0.fileHash.lowercased())" }
+                return "id:\($0.id.lowercased())"
+            }, updated: \.updatedAtUtc),
+            progress: mergeByKey(local.progress, remote.progress, key: {
+                if let ch = $0.contentHash, !ch.isEmpty { return "c:\(ch.lowercased())" }
+                if !$0.fileHash.isEmpty { return "f:\($0.fileHash.lowercased())" }
+                return "id:\($0.volumeId.lowercased())"
+            }, updated: \.updatedAtUtc),
             sessions: mergeSessions(local.sessions, remote.sessions)
         )
     }

@@ -163,6 +163,9 @@ public struct Volume: Identifiable, Sendable, Equatable, Hashable, Codable {
     public var localBookmarkData: Data?
     public var localPath: String?
     public var fileHash: String
+    public var contentHash: String
+    public var pageHashesJson: String?
+    public var perceptualHashesJson: String?
     public var format: DocumentFormat
     public var pageCount: Int
     public var needsOrderReview: Bool
@@ -180,6 +183,9 @@ public struct Volume: Identifiable, Sendable, Equatable, Hashable, Codable {
         localBookmarkData: Data? = nil,
         localPath: String? = nil,
         fileHash: String,
+        contentHash: String = "",
+        pageHashesJson: String? = nil,
+        perceptualHashesJson: String? = nil,
         format: DocumentFormat,
         pageCount: Int = 0,
         needsOrderReview: Bool = false,
@@ -196,6 +202,9 @@ public struct Volume: Identifiable, Sendable, Equatable, Hashable, Codable {
         self.localBookmarkData = localBookmarkData
         self.localPath = localPath
         self.fileHash = fileHash
+        self.contentHash = contentHash
+        self.pageHashesJson = pageHashesJson
+        self.perceptualHashesJson = perceptualHashesJson
         self.format = format
         self.pageCount = pageCount
         self.needsOrderReview = needsOrderReview

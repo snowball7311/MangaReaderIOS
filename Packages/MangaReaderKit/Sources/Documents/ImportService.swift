@@ -5,12 +5,23 @@ public struct ImportedFileResult: Sendable, Equatable {
     public let volume: Volume
     public let series: Series
     public let isDuplicate: Bool
+    public let isLinkedToExisting: Bool
+    public let possibleMatchMessage: String?
     public let createdCollectionName: String?
 
-    public init(volume: Volume, series: Series, isDuplicate: Bool, createdCollectionName: String?) {
+    public init(
+        volume: Volume,
+        series: Series,
+        isDuplicate: Bool,
+        isLinkedToExisting: Bool = false,
+        possibleMatchMessage: String? = nil,
+        createdCollectionName: String? = nil
+    ) {
         self.volume = volume
         self.series = series
         self.isDuplicate = isDuplicate
+        self.isLinkedToExisting = isLinkedToExisting
+        self.possibleMatchMessage = possibleMatchMessage
         self.createdCollectionName = createdCollectionName
     }
 }
@@ -203,6 +214,49 @@ public actor ImportService {
         return nil
     }
 
+    public var dropFolderURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first ?? storageRootURL
+        return docs.appendingPathComponent("Importar", isDirectory: true)
+    }
+
+    public func ensureDropFolderExists() {
+        try? FileManager.default.createDirectory(at: dropFolderURL, withIntermediateDirectories: true)
+    }
+
+    /// Scans `Documents/Importar/` (visible in iOS Files app under En mi iPhone > MangaReader > Importar).
+    /// Imports or links any `.cbz`, `.cbr`, `.pdf` dropped there, copies successfully imported/linked
+    /// files into the managed library directory, and removes the processed copy from `Importar/`.
+    public func scanDropFolder(defaultDirection: ReadingDirection = .rtl) async -> ImportBatchReport {
+        ensureDropFolderExists()
+        let files = collectFiles(in: dropFolderURL, recursive: true)
+        guard !files.isEmpty else {
+            return ImportBatchReport(results: [], errors: [])
+        }
+
+        let report = await importURLs(
+            files,
+            targetCollectionId: nil,
+            defaultDirection: defaultDirection,
+            includeSubfolders: true
+        )
+
+        for result in report.results {
+            guard !result.isDuplicate, result.possibleMatchMessage == nil else { continue }
+            guard let sourcePath = result.volume.localPath else { continue }
+            let sourceURL = URL(fileURLWithPath: sourcePath)
+            guard sourceURL.path.hasPrefix(dropFolderURL.path) else { continue }
+
+            do {
+                _ = try await copyToManagedLibrary(volume: result.volume)
+                try? FileManager.default.removeItem(at: sourceURL)
+            } catch {
+                await LocalErrorLogger.shared.log("No se pudo mover desde Importar: \(error.localizedDescription)", context: "ImportService.scanDropFolder")
+            }
+        }
+
+        return report
+    }
+
     private func importSingleFile(
         _ fileURL: URL,
         seriesTitleHint: String,
@@ -210,16 +264,83 @@ public actor ImportService {
         defaultDirection: ReadingDirection,
         createdCollectionName: String?
     ) async throws -> ImportedFileResult {
-        let hash = try FileHasher.sha256Hex(fileURL: fileURL)
-        let existingMatches = try await volumeRepo.fetchByFileHash(hash)
-        if let duplicate = existingMatches.first {
-            let series = try await seriesRepo.fetchById(duplicate.seriesId)
-                ?? Series(id: duplicate.seriesId, title: seriesTitleHint, collectionId: collectionId, defaultDirection: defaultDirection)
-            return ImportedFileResult(volume: duplicate, series: series, isDuplicate: true, createdCollectionName: createdCollectionName)
+        // Nivel 2a: SHA-256 binario exacto.
+        let fileHash = try FileHasher.sha256Hex(fileURL: fileURL).lowercased()
+        let existingByHash = try await volumeRepo.fetchByFileHash(fileHash)
+        if let match = existingByHash.first {
+            if isLocallyAvailable(match) {
+                let series = try await seriesRepo.fetchById(match.seriesId)
+                    ?? Series(id: match.seriesId, title: seriesTitleHint, collectionId: collectionId, defaultDirection: defaultDirection)
+                return ImportedFileResult(volume: match, series: series, isDuplicate: true, createdCollectionName: createdCollectionName)
+            }
+
+            return try await linkToExistingVolume(
+                match,
+                fileURL: fileURL,
+                fileHash: fileHash,
+                precomputedFingerprint: nil,
+                seriesTitleHint: seriesTitleHint,
+                collectionId: collectionId,
+                defaultDirection: defaultDirection,
+                createdCollectionName: createdCollectionName
+            )
         }
 
         let reader = try DocumentReaderFactory.makeReader(for: fileURL)
         let pageCount = try await reader.pageCount
+
+        // Nivel 2b y Nivel 3: hash de contenido normalizado + dHash perceptual (CBZ/CBR).
+        let fingerprint = await ContentFingerprint.compute(from: reader)
+
+        if let fingerprint, !fingerprint.contentHash.isEmpty {
+            let existingByContent = try await volumeRepo.fetchByContentHash(fingerprint.contentHash)
+            if let match = existingByContent.first {
+                if isLocallyAvailable(match) {
+                    let series = try await seriesRepo.fetchById(match.seriesId)
+                        ?? Series(id: match.seriesId, title: seriesTitleHint, collectionId: collectionId, defaultDirection: defaultDirection)
+                    return ImportedFileResult(volume: match, series: series, isDuplicate: true, createdCollectionName: createdCollectionName)
+                }
+
+                return try await linkToExistingVolume(
+                    match,
+                    fileURL: fileURL,
+                    fileHash: fileHash,
+                    precomputedFingerprint: fingerprint,
+                    seriesTitleHint: seriesTitleHint,
+                    collectionId: collectionId,
+                    defaultDirection: defaultDirection,
+                    createdCollectionName: createdCollectionName
+                )
+            }
+        }
+
+        // Nivel 3: detección perceptual (no fusiona automáticamente; avisa para revisión).
+        if let fingerprint, !fingerprint.perceptualHashes.isEmpty {
+            let allVolumes = try await volumeRepo.fetchAll(includeDeleted: false)
+            for candidate in allVolumes {
+                guard candidate.pageCount == fingerprint.pageCount,
+                      let candidateJson = candidate.perceptualHashesJson,
+                      !candidateJson.isEmpty
+                else { continue }
+
+                let candidateHashes = ContentFingerprint.parseHashList(from: candidateJson)
+                let similarity = ContentFingerprint.computeSimilarityRatio(fingerprint.perceptualHashes, candidateHashes)
+                if similarity >= ContentFingerprint.minMatchRatioForPossibleMatch {
+                    let pct = Int((similarity * 100).rounded())
+                    let series = try await seriesRepo.fetchById(candidate.seriesId)
+                        ?? Series(id: candidate.seriesId, title: seriesTitleHint, collectionId: collectionId, defaultDirection: defaultDirection)
+                    return ImportedFileResult(
+                        volume: candidate,
+                        series: series,
+                        isDuplicate: false,
+                        isLinkedToExisting: false,
+                        possibleMatchMessage: "Posible coincidencia visual (\(pct) %) con «\(candidate.title)». Verificá si es la misma edición antes de fusionar.",
+                        createdCollectionName: createdCollectionName
+                    )
+                }
+            }
+        }
+
         let parsed = VolumeOrderParser.parse(fileName: fileURL.lastPathComponent)
         let bookmark = try? fileURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
 
@@ -252,7 +373,10 @@ public actor ImportService {
             volumeLabel: parsed.volumeLabel,
             localBookmarkData: bookmark,
             localPath: fileURL.path,
-            fileHash: hash,
+            fileHash: fileHash,
+            contentHash: fingerprint?.contentHash ?? "",
+            pageHashesJson: fingerprint?.pageHashesJson,
+            perceptualHashesJson: fingerprint?.perceptualHashesJson,
             format: reader.format,
             pageCount: pageCount,
             needsOrderReview: parsed.needsOrderReview,
@@ -266,6 +390,76 @@ public actor ImportService {
             volume: volume,
             series: series,
             isDuplicate: false,
+            isLinkedToExisting: false,
+            createdCollectionName: createdCollectionName
+        )
+    }
+
+    private func isLocallyAvailable(_ volume: Volume) -> Bool {
+        guard !volume.isMissing else { return false }
+        guard let url = resolveFileURL(for: volume), !url.path.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private func linkToExistingVolume(
+        _ existing: Volume,
+        fileURL: URL,
+        fileHash: String,
+        precomputedFingerprint: ContentFingerprintResult?,
+        seriesTitleHint: String,
+        collectionId: UUID?,
+        defaultDirection: ReadingDirection,
+        createdCollectionName: String?
+    ) async throws -> ImportedFileResult {
+        let reader = try DocumentReaderFactory.makeReader(for: fileURL)
+        let pageCount = (try? await reader.pageCount) ?? existing.pageCount
+        let bookmark = try? fileURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+
+        let fingerprint: ContentFingerprintResult?
+        if let precomputedFingerprint {
+            fingerprint = precomputedFingerprint
+        } else if existing.contentHash.isEmpty {
+            fingerprint = await ContentFingerprint.compute(from: reader)
+        } else {
+            fingerprint = nil
+        }
+
+        let needsCover = existing.coverPath.map { !FileManager.default.fileExists(atPath: $0) } ?? true
+        let needsThumb = existing.thumbnailPath.map { !FileManager.default.fileExists(atPath: $0) } ?? true
+        let extractedCovers = (needsCover || needsThumb)
+            ? (try? await CoverExtractor.extractAndSave(
+                from: reader,
+                volumeId: existing.id,
+                coversDirectory: coversDirectory,
+                thumbnailsDirectory: thumbnailsDirectory,
+                jpegQuality: jpegQuality
+            ))
+            : nil
+
+        try await volumeRepo.attachLocalFile(
+            id: existing.id,
+            localPath: fileURL.path,
+            localBookmarkData: bookmark,
+            fileHash: fileHash,
+            contentHash: fingerprint?.contentHash ?? existing.contentHash,
+            pageHashesJson: fingerprint?.pageHashesJson,
+            perceptualHashesJson: fingerprint?.perceptualHashesJson,
+            format: reader.format,
+            pageCount: pageCount,
+            coverPath: needsCover ? extractedCovers?.coverPath : existing.coverPath,
+            thumbnailPath: needsThumb ? extractedCovers?.thumbnailPath : existing.thumbnailPath,
+            deviceId: "local-device"
+        )
+
+        let updated = (try? await volumeRepo.fetchById(existing.id)) ?? existing
+        let series = try await seriesRepo.fetchById(updated.seriesId)
+            ?? Series(id: updated.seriesId, title: seriesTitleHint, collectionId: collectionId, defaultDirection: defaultDirection)
+
+        return ImportedFileResult(
+            volume: updated,
+            series: series,
+            isDuplicate: false,
+            isLinkedToExisting: true,
             createdCollectionName: createdCollectionName
         )
     }
