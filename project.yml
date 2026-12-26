@@ -49,6 +49,63 @@ targets:
           - "**/*.md"
     info:
       path: MangaReaderApp/Info.plist
+      properties:
+        CFBundleDisplayName: MangaReader
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportsDocumentBrowser: true
+        UIFileSharingEnabled: true
+        GOOGLE_CLIENT_ID: 693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3.apps.googleusercontent.com
+        GOOGLE_REVERSED_CLIENT_ID: com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3
+        COVER_JPEG_QUALITY: $(COVER_JPEG_QUALITY)
+        COVER_MAX_DIMENSION: $(COVER_MAX_DIMENSION)
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.erick.mangareader.oauth
+            CFBundleURLSchemes:
+              - com.googleusercontent.apps.693077602879-l5het3gqqofpdlr9fs55kvicf4b2g1n3
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Comic Book ZIP Archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.erick.mangareader.cbz
+              - public.zip-archive
+          - CFBundleTypeName: Comic Book RAR Archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.erick.mangareader.cbr
+              - com.rarlab.rar-archive
+          - CFBundleTypeName: PDF Document
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.adobe.pdf
+        UTImportedTypeDeclarations:
+          - UTTypeConformsTo:
+              - public.zip-archive
+              - public.archive
+            UTTypeDescription: Comic Book ZIP Archive
+            UTTypeIdentifier: com.erick.mangareader.cbz
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbz
+          - UTTypeConformsTo:
+              - public.archive
+              - public.data
+            UTTypeDescription: Comic Book RAR Archive
+            UTTypeIdentifier: com.erick.mangareader.cbr
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - cbr
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchStoryboardName: LaunchScreen
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_NAME: MangaReader

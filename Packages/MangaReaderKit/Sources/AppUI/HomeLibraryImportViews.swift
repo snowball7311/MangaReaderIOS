@@ -110,7 +110,8 @@ public struct HomeView: View {
     }
 
     private func featuredHeroCarousel(entries: [ActiveReadingEntry], cardWidth: CGFloat, cardHeight: CGFloat) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let allowScale = !reduceMotion
+        return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 16) {
                 ForEach(entries) { entry in
                     Button {
@@ -152,7 +153,7 @@ public struct HomeView: View {
                     .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
                     .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                         content
-                            .scaleEffect(reduceMotion ? 1.0 : (phase.isIdentity ? 1.0 : 0.96))
+                            .scaleEffect(allowScale ? (phase.isIdentity ? 1.0 : 0.96) : 1.0)
                             .opacity(phase.isIdentity ? 1.0 : 0.88)
                     }
                 }
