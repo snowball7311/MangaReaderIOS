@@ -40,7 +40,7 @@ public struct ProfileMenuButton: View {
     @ViewBuilder
     private var avatarLabel: some View {
         if let path = appState.currentProfile?.avatarPath,
-           let uiImage = UIImage(contentsOfFile: path) {
+           let uiImage = appState.coverCache.image(for: path) {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFill()
@@ -146,7 +146,7 @@ public struct ProfileView: View {
     @ViewBuilder
     private var avatarPreview: some View {
         let activePath = (localAvatarPath?.isEmpty == false) ? localAvatarPath : appState.currentProfile?.avatarPath
-        if let path = activePath, let uiImage = UIImage(contentsOfFile: path) {
+        if let path = activePath, let uiImage = appState.coverCache.image(for: path) {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFill()
