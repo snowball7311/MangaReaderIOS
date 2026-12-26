@@ -62,8 +62,22 @@ public struct ReaderView: View {
 
                 // Manga pages (NEVER Liquid Glass on pages)
                 if let loadError {
-                    ContentUnavailableView("No se pudo abrir el archivo", systemImage: "exclamationmark.triangle", description: Text(loadError))
-                        .foregroundStyle(.white)
+                    ContentUnavailableView {
+                        Label("No se pudo abrir el archivo", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(loadError)
+                    } actions: {
+                        Button {
+                            dismissWithWarmFade()
+                        } label: {
+                            Text("Volver al inicio")
+                                .fontWeight(.semibold)
+                                .padding(.horizontal, 8)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .foregroundStyle(.white)
+                    .tint(.blue)
                 } else {
                     let liveAngle = appState.pageTurnAnimationEnabled && !reduceMotion
                         ? pageFlipAngle + Double(dragTranslation) * 0.14
@@ -161,6 +175,7 @@ public struct ReaderView: View {
             .onDisappear {
                 renderTask?.cancel()
                 progressDebounceTask?.cancel()
+                guard loadError == nil, reader != nil else { return }
                 let finalProgress = currentProgress
                 Task {
                     try? await appState.progressRepo?.upsert(finalProgress)
@@ -420,15 +435,21 @@ public struct ReaderView: View {
 
     private func openDocument(doublePage: Bool) async {
         guard let url = await appState.importService?.resolveFileURL(for: volume)
-            ?? volume.localPath.map(URL.init(fileURLWithPath:))
+            ?? volume.localPath.flatMap({ $0.isEmpty ? nil : URL(fileURLWithPath: $0) })
         else {
-            loadError = "No se encontró el archivo original."
+            loadError = "Este tomo está sincronizado desde otro dispositivo, pero el archivo no se encuentra en este iPhone. Importalo para leerlo acá."
             dismissOpeningOverlay()
             return
         }
 
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            loadError = "No se encontró el archivo original en este iPhone. Si lo sincronizaste desde Windows, importalo acá para poder leerlo."
+            dismissOpeningOverlay()
+            return
+        }
 
         do {
             let opened = try DocumentReaderFactory.makeReader(for: url)
@@ -576,6 +597,7 @@ public struct ReaderView: View {
 
     private func flushProgressImmediately() {
         progressDebounceTask?.cancel()
+        guard loadError == nil, reader != nil else { return }
         let snapshot = currentProgress
         Task { try? await appState.progressRepo?.upsert(snapshot) }
     }
