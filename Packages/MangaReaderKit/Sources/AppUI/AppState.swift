@@ -275,6 +275,7 @@ public final class AppState {
                 await attachActiveDatabase(profile: restoredGoogle.profile, pool: restoredGoogle.pool)
                 _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
                 await refreshAll()
+                await repairCoverPathsIfNeeded()
                 Task { [weak self] in
                     await self?.refreshGoogleAvatarIfNeeded()
                     await self?.syncWithGoogleDrive(force: true)
@@ -285,6 +286,7 @@ public final class AppState {
                 await attachActiveDatabase(profile: profile, pool: pool)
                 _ = try? await sessionRepo?.recoverOrphanedActiveSessions(at: Date())
                 await refreshAll()
+                await repairCoverPathsIfNeeded()
                 Task { [weak self] in
                     await self?.scanDropFolderIfNeeded()
                 }
@@ -292,6 +294,58 @@ public final class AppState {
         } catch {
             await LocalErrorLogger.shared.log("Bootstrap falló: \(error.localizedDescription)", context: "AppState")
             errorAlertMessage = "No se pudo inicializar la base de datos: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reapunta automáticamente rutas de carátulas, miniaturas y archivos locales
+    /// cuando iOS cambia el UUID del contenedor de la app tras una actualización.
+    public func repairCoverPathsIfNeeded() async {
+        guard let volumeRepo else { return }
+        let fm = FileManager.default
+        let coversDir = storageRootURL.appendingPathComponent("Covers", isDirectory: true)
+        let thumbsDir = storageRootURL.appendingPathComponent("Thumbnails", isDirectory: true)
+        let libraryDir = storageRootURL.appendingPathComponent("Library", isDirectory: true)
+
+        var changed = false
+        for var vol in volumes {
+            var updated = false
+
+            if let oldCover = vol.coverPath, !oldCover.isEmpty, !fm.fileExists(atPath: oldCover) {
+                let fileName = URL(fileURLWithPath: oldCover).lastPathComponent
+                let candidate = coversDir.appendingPathComponent(fileName)
+                if fm.fileExists(atPath: candidate.path) {
+                    vol.coverPath = candidate.path
+                    updated = true
+                }
+            }
+
+            if let oldThumb = vol.thumbnailPath, !oldThumb.isEmpty, !fm.fileExists(atPath: oldThumb) {
+                let fileName = URL(fileURLWithPath: oldThumb).lastPathComponent
+                let candidate = thumbsDir.appendingPathComponent(fileName)
+                if fm.fileExists(atPath: candidate.path) {
+                    vol.thumbnailPath = candidate.path
+                    updated = true
+                }
+            }
+
+            if let oldLocal = vol.localPath, !oldLocal.isEmpty, !fm.fileExists(atPath: oldLocal) {
+                let fileName = URL(fileURLWithPath: oldLocal).lastPathComponent
+                let candidate = libraryDir.appendingPathComponent(fileName)
+                if fm.fileExists(atPath: candidate.path) {
+                    vol.localPath = candidate.path
+                    vol.isMissing = false
+                    updated = true
+                }
+            }
+
+            if updated {
+                try? await volumeRepo.upsert(vol)
+                changed = true
+            }
+        }
+
+        if changed {
+            await refreshAll()
         }
     }
 
