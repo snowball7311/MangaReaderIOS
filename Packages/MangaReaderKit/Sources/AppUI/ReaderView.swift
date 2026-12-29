@@ -99,14 +99,28 @@ public struct ReaderView: View {
                         .ignoresSafeArea()
                         .gesture(zoomGesture)
                         .simultaneousGesture(swipeOrPanGesture)
-                        .onTapGesture(count: 2) {
+                        .onTapGesture(count: 2) { location in
+                            HapticManager.light(enabled: appState.hapticsEnabled)
+                            let targetScale: CGFloat = 2.2
                             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
                                 if zoomScale > 1.05 {
                                     zoomScale = 1.0
                                     panOffset = .zero
                                     lastPanOffset = .zero
                                 } else {
-                                    zoomScale = 2.0
+                                    let cx = geometry.size.width / 2
+                                    let cy = geometry.size.height / 2
+                                    let dx = (cx - location.x) * (targetScale - 1.0)
+                                    let dy = (cy - location.y) * (targetScale - 1.0)
+                                    let maxX = (geometry.size.width * (targetScale - 1.0)) / 2
+                                    let maxY = (geometry.size.height * (targetScale - 1.0)) / 2
+                                    let clamped = CGSize(
+                                        width: min(max(dx, -maxX), maxX),
+                                        height: min(max(dy, -maxY), maxY)
+                                    )
+                                    zoomScale = targetScale
+                                    panOffset = clamped
+                                    lastPanOffset = clamped
                                 }
                                 lastZoomScale = zoomScale
                             }
@@ -128,7 +142,7 @@ public struct ReaderView: View {
                 }
 
                 // Non-destructive warm filter overlay with configurable fade
-                if appState.warmFilterIntensity > 0 {
+                if appState.warmFilterEnabled && appState.warmFilterIntensity > 0 {
                     Color(red: 1.0, green: 0.82, blue: 0.42)
                         .opacity(activeWarmOpacity)
                         .allowsHitTesting(false)
@@ -635,6 +649,10 @@ public struct ReaderView: View {
     }
 
     private func startWarmFilterFadeIn() {
+        guard appState.warmFilterEnabled else {
+            activeWarmOpacity = 0
+            return
+        }
         let target = appState.warmFilterIntensity * 0.28
         let duration = reduceMotion ? 0 : Double(appState.warmFilterFadeDurationMs) / 1000.0
         withAnimation(.easeInOut(duration: duration)) {

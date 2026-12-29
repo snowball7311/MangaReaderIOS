@@ -4,10 +4,42 @@ import Data
 import Documents
 import Foundation
 import GRDB
+import Network
 import Observation
 import SwiftUI
 import Sync
 import UIKit
+
+@MainActor
+public enum HapticManager {
+    public static func light(enabled: Bool) {
+        guard enabled else { return }
+        let gen = UIImpactFeedbackGenerator(style: .light)
+        gen.prepare()
+        gen.impactOccurred()
+    }
+
+    public static func medium(enabled: Bool) {
+        guard enabled else { return }
+        let gen = UIImpactFeedbackGenerator(style: .medium)
+        gen.prepare()
+        gen.impactOccurred()
+    }
+
+    public static func selection(enabled: Bool) {
+        guard enabled else { return }
+        let gen = UISelectionFeedbackGenerator()
+        gen.prepare()
+        gen.selectionChanged()
+    }
+
+    public static func warning(enabled: Bool) {
+        guard enabled else { return }
+        let gen = UINotificationFeedbackGenerator()
+        gen.prepare()
+        gen.notificationOccurred(.warning)
+    }
+}
 
 public enum RootTab: Hashable, Sendable {
     case home
@@ -189,13 +221,27 @@ public final class AppState {
 
     // Theme & Comfort
     public var themeMode: AppThemeMode = .system
+    public var warmFilterEnabled: Bool = false
     public var warmFilterIntensity: Double = 0.25
     public var warmFilterFadeDurationMs: Int = 250
+    public var hapticsEnabled: Bool = true
 
     // Reading Preferences
     public var autoOpenNextVolume: Bool = false
     public var pageTurnAnimationEnabled: Bool = true
     public var defaultDirection: ReadingDirection = .rtl
+
+    // Sync & Network
+    public var autoSyncOnCellular: Bool = false
+    public var isOnCellular: Bool = false
+    public var isNetworkConnected: Bool = true
+    private var pathMonitor: NWPathMonitor?
+    private var syncLoopTask: Task<Void, Never>?
+    public var dismissedActiveVolumeIds: Set<UUID> = []
+
+    public var isSyncPausedForCellular: Bool {
+        currentProfile?.provider == .google && isOnCellular && !autoSyncOnCellular && hasPendingSync
+    }
 
     // Domain Data
     public var currentProfile: UserProfile?
@@ -246,10 +292,76 @@ public final class AppState {
             in: .userDomainMask
         ).first ?? FileManager.default.temporaryDirectory
         self.storageRootURL = appSupport.appendingPathComponent("MangaReader", isDirectory: true)
+        self.hasPendingSync = UserDefaults.standard.bool(forKey: "mangareader.hasPendingSync")
+        if let raw = UserDefaults.standard.stringArray(forKey: "mangareader.dismissedActiveVolumeIds") {
+            self.dismissedActiveVolumeIds = Set(raw.compactMap(UUID.init(uuidString:)))
+        }
 
         if let config = GoogleAuthConfiguration.fromBundle() {
             self.authService = GoogleAuthService(configuration: config)
         }
+        startNetworkMonitor()
+        startForegroundSyncLoop()
+    }
+
+    private func startNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasConnected = self.isNetworkConnected
+                self.isNetworkConnected = (path.status == .satisfied)
+                self.isOnCellular = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
+                if !wasConnected && self.isNetworkConnected && self.hasPendingSync {
+                    if !self.isOnCellular || self.autoSyncOnCellular {
+                        await self.syncWithGoogleDrive(force: false)
+                    }
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "mangareader.network.monitor"))
+        self.pathMonitor = monitor
+    }
+
+    public func startForegroundSyncLoop() {
+        syncLoopTask?.cancel()
+        syncLoopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard !Task.isCancelled, let self else { break }
+                guard self.currentProfile?.provider == .google,
+                      self.hasPendingSync,
+                      !self.isSyncing,
+                      self.isNetworkConnected
+                else { continue }
+                if self.isOnCellular && !self.autoSyncOnCellular { continue }
+                await self.syncWithGoogleDrive(force: false)
+            }
+        }
+    }
+
+    public func stopForegroundSyncLoop() {
+        syncLoopTask?.cancel()
+        syncLoopTask = nil
+    }
+
+    public func markPendingSync() {
+        hasPendingSync = true
+        UserDefaults.standard.set(true, forKey: "mangareader.hasPendingSync")
+    }
+
+    public func clearPendingSync() {
+        hasPendingSync = false
+        UserDefaults.standard.set(false, forKey: "mangareader.hasPendingSync")
+    }
+
+    public func dismissFromContinueReading(_ volumeId: UUID) {
+        HapticManager.light(enabled: hapticsEnabled)
+        dismissedActiveVolumeIds.insert(volumeId)
+        UserDefaults.standard.set(
+            dismissedActiveVolumeIds.map(\.uuidString),
+            forKey: "mangareader.dismissedActiveVolumeIds"
+        )
     }
 
     public func bootstrap() async {
@@ -451,10 +563,14 @@ public final class AppState {
     }
 
     public func closeReader() {
+        HapticManager.light(enabled: hapticsEnabled)
         activityMonitor.stop(reason: .closed)
         withAnimation(.easeOut(duration: 0.24)) {
             activeReaderVolume = nil
             activeReaderOpeningCover = nil
+        }
+        if currentProfile?.provider == .google {
+            markPendingSync()
         }
         Task { [weak self] in
             guard let self else { return }
@@ -474,10 +590,16 @@ public final class AppState {
             switch entry.key {
             case "themeMode":
                 if let mode = AppThemeMode(rawValue: entry.value) { themeMode = mode }
+            case "warmFilterEnabled":
+                warmFilterEnabled = (entry.value == "true")
             case "warmFilterIntensity":
                 if let val = Double(entry.value) { warmFilterIntensity = min(max(val, 0), 1) }
             case "warmFilterFadeDurationMs":
                 if let val = Int(entry.value) { warmFilterFadeDurationMs = min(max((val / 50) * 50, 0), 1000) }
+            case "hapticsEnabled":
+                hapticsEnabled = (entry.value != "false")
+            case "autoSyncOnCellular":
+                autoSyncOnCellular = (entry.value == "true")
             case "autoOpenNextVolume":
                 autoOpenNextVolume = (entry.value == "true")
             case "pageTurnAnimationEnabled":
@@ -503,14 +625,19 @@ public final class AppState {
         switch phase {
         case .inactive, .background:
             activityMonitor.stop(reason: .closed)
+            stopForegroundSyncLoop()
             if currentProfile?.provider == .google {
-                hasPendingSync = true
+                markPendingSync()
             }
         case .active:
             activityMonitor.registerUserInteraction()
+            startForegroundSyncLoop()
             Task { [weak self] in
                 await self?.scanDropFolderIfNeeded()
                 if self?.currentProfile?.provider == .google {
+                    await self?.syncWithGoogleDrive(force: false)
+                }
+            }
                     await self?.syncWithGoogleDrive(force: false)
                 }
             }
@@ -1094,13 +1221,15 @@ public final class AppState {
     }
 
     public func seriesDirection(for volume: Volume) -> ReadingDirection {
-        seriesList.first(where: { $0.id == volume.seriesId })?.defaultDirection ?? defaultDirection
+        defaultDirection
     }
 
     public var continueReadingEntries: [ActiveReadingEntry] {
         volumes.compactMap { vol -> ActiveReadingEntry? in
-            guard let p = progressByVolumeId[vol.id],
+            guard !dismissedActiveVolumeIds.contains(vol.id),
+                  let p = progressByVolumeId[vol.id],
                   p.isStarted,
+                  (p.lastPageIndex >= 1 || p.highestPageReached >= 1),
                   p.completionPercent < 99.5
             else { return nil }
             return ActiveReadingEntry(volume: vol, seriesTitle: seriesTitle(for: vol), progress: p)

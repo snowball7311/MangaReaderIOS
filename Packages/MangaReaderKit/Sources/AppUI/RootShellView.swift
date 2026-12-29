@@ -16,6 +16,7 @@ public struct RootShellView: View {
             TabView(selection: Binding(
                 get: { appState.selectedTab },
                 set: { newTab in
+                    HapticManager.selection(enabled: appState.hapticsEnabled)
                     if newTab == .home {
                         appState.resetHomeAndSelect()
                     } else {

@@ -43,10 +43,33 @@ public struct HomeView: View {
                         let heroEntries = continueEntries.isEmpty ? appState.activeTop5 : continueEntries
                         if !heroEntries.isEmpty {
                             let heroWidth = min(max(geometry.size.width * 0.82, 260), 390)
-                            let heroHeight = min(heroWidth * 1.38, max(geometry.size.height * 0.60, 340))
+                            let heroHeight = min(heroWidth * 1.48, max(geometry.size.height * 0.64, 380))
                             featuredHeroCarousel(entries: heroEntries, cardWidth: heroWidth, cardHeight: heroHeight)
                                 .opacity(appeared ? 1 : 0)
                                 .offset(y: appeared || reduceMotion ? 0 : 10)
+                        }
+
+                        // #15 Cellular paused sync banner + manual sync button right below the carousel
+                        if appState.isSyncPausedForCellular {
+                            HStack(spacing: 10) {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .foregroundStyle(.orange)
+                                Text("Sincronización pausada: estás utilizando datos móviles")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 4)
+                                Button("Sincronizar ahora") {
+                                    HapticManager.light(enabled: appState.hapticsEnabled)
+                                    Task { await appState.syncWithGoogleDrive(force: true) }
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .padding(.horizontal, 16)
                         }
 
                         if !continueEntries.isEmpty {
@@ -148,6 +171,18 @@ public struct HomeView: View {
                         .shadow(color: .black.opacity(0.24), radius: 14, x: 0, y: 8)
                     }
                     .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+                    .contextMenu {
+                        Button {
+                            appState.openReader(for: entry.volume)
+                        } label: {
+                            Label("Leer", systemImage: "book.open")
+                        }
+                        Button {
+                            appState.dismissFromContinueReading(entry.volume.id)
+                        } label: {
+                            Label("Quitar de lectura activa", systemImage: "minus.circle")
+                        }
+                    }
                     .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                         content
                             .scaleEffect(allowScale ? (phase.isIdentity ? 1.0 : 0.96) : 1.0)
@@ -501,14 +536,19 @@ public struct LibraryView: View {
                 .padding(.top, 80)
             } else {
                 LazyVGrid(columns: columns, spacing: 22) {
-                    // Folders (Collections)
+                    // Folders (Collections) — if a collection has only 1 series, open its volumes directly (no redundant nested folder)
                     ForEach(visibleCollections) { col in
-                        let colSeriesIds = Set(appState.seriesList.filter { $0.collectionId == col.id }.map(\.id))
+                        let colSeries = appState.seriesList.filter { $0.collectionId == col.id }
+                        let colSeriesIds = Set(colSeries.map(\.id))
                         let colVolumes = appState.volumes.filter { colSeriesIds.contains($0.seriesId) }
                         let covers = colVolumes.prefix(3).map { $0.coverPath ?? $0.thumbnailPath }
 
                         NavigationLink {
-                            CollectionExplorerView(collection: col)
+                            if colSeries.count == 1, let singleSeries = colSeries.first {
+                                SeriesVolumesGridView(series: singleSeries)
+                            } else {
+                                CollectionExplorerView(collection: col)
+                            }
                         } label: {
                             folderTile(title: col.name, count: colVolumes.count, isCollection: true, covers: covers)
                         }
