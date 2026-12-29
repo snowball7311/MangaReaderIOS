@@ -558,7 +558,7 @@ public struct LibraryView: View {
                                 selectedDetails = LibraryItemDetails(
                                     title: col.name,
                                     kind: "Carpeta / Colección",
-                                    sizeBytes: colVolumes.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                    sizeBytes: colVolumes.reduce(0) { $0 + appState.localFileSizeBytes(for: $1) },
                                     importedAt: col.createdAtUtc,
                                     readingSeconds: totalReadingSeconds(for: colVolumes.map(\.id)),
                                     extraLabel: "Títulos",
@@ -597,7 +597,7 @@ public struct LibraryView: View {
                                 selectedDetails = LibraryItemDetails(
                                     title: series.title,
                                     kind: "Manga / Serie",
-                                    sizeBytes: vols.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                    sizeBytes: vols.reduce(0) { $0 + appState.localFileSizeBytes(for: $1) },
                                     importedAt: series.createdAtUtc,
                                     readingSeconds: totalReadingSeconds(for: vols.map(\.id)),
                                     extraLabel: "Tomos",
@@ -731,7 +731,7 @@ private struct CollectionExplorerView: View {
                             selectedDetails = LibraryItemDetails(
                                 title: series.title,
                                 kind: "Manga / Serie",
-                                sizeBytes: vols.reduce(0) { $0 + fileSizeBytes(for: $1.localPath) },
+                                sizeBytes: vols.reduce(0) { $0 + appState.localFileSizeBytes(for: $1) },
                                 importedAt: series.createdAtUtc,
                                 readingSeconds: secs,
                                 extraLabel: "Tomos",
@@ -779,8 +779,8 @@ private struct SeriesVolumesGridView: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 22) {
                 ForEach(volumes) { volume in
-                    let size = fileSizeBytes(for: volume.localPath)
-                    let sizeLabel = size > 0 ? formatByteSize(size) : "En la nube"
+                    let size = appState.localFileSizeBytes(for: volume)
+                    let sizeLabel = size > 0 ? formatByteSize(size) : "Sincronizado (sin archivo local)"
                     let pagesLabel = volume.pageCount > 0 ? "\(volume.pageCount) páginas" : volume.format.rawValue
 
                     Button {

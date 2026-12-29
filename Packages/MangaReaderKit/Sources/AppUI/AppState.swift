@@ -462,6 +462,63 @@ public final class AppState {
         }
     }
 
+    /// Resuelve la ubicación física real de un tomo en este iPhone (incluyendo
+    /// bookmarks con security-scope de Archivos / iCloud Drive y cambios de UUID del contenedor)
+    /// y devuelve su ruta estandarizada y tamaño real en bytes, o `nil` si solo existe el registro sincronizado.
+    public func resolveLocalFileInfo(for volume: Volume) -> (path: String, bytes: Int64)? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        if let bookmark = volume.localBookmarkData {
+            var isStale = false
+            if let resolved = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                candidates.append(resolved)
+            }
+        }
+
+        if let path = volume.localPath, !path.isEmpty {
+            let url = URL(fileURLWithPath: path)
+            candidates.append(url)
+            let libraryFallback = storageRootURL
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent(url.lastPathComponent)
+            candidates.append(libraryFallback)
+        }
+
+        let ext = volume.format.rawValue.lowercased()
+        let uuidFallback = storageRootURL
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("\(volume.id.uuidString.lowercased()).\(ext)")
+        candidates.append(uuidFallback)
+
+        var seen = Set<String>()
+        for url in candidates {
+            let normalized = url.standardizedFileURL.path
+            guard seen.insert(normalized).inserted else { continue }
+
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+
+            guard fm.fileExists(atPath: url.path) else { continue }
+
+            let sizeFromResource = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init)
+            let sizeFromAttrs = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
+            let bytes = sizeFromResource ?? sizeFromAttrs ?? 0
+            return (normalized, bytes)
+        }
+
+        return nil
+    }
+
+    public func localFileSizeBytes(for volume: Volume) -> Int64 {
+        resolveLocalFileInfo(for: volume)?.bytes ?? 0
+    }
+
     public func scanDropFolderIfNeeded() async {
         guard let importService else { return }
         await importService.ensureDropFolderExists()

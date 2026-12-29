@@ -363,7 +363,12 @@ private enum StorageCalculator {
         directorySize(url: rootURL)
     }
 
-    static func computeBreakdown(rootURL: URL, seriesList: [Series], volumes: [Volume]) -> StorageBreakdown {
+    static func computeBreakdown(
+        rootURL: URL,
+        seriesList: [Series],
+        volumes: [Volume],
+        resolveLocalInfo: (Volume) -> (path: String, bytes: Int64)?
+    ) -> StorageBreakdown {
         let coversDir = rootURL.appendingPathComponent("Covers", isDirectory: true)
         let thumbsDir = rootURL.appendingPathComponent("Thumbnails", isDirectory: true)
         let profilesDir = rootURL.appendingPathComponent("profiles", isDirectory: true)
@@ -372,21 +377,19 @@ private enum StorageCalculator {
         var countedPaths = Set<String>()
         var seriesBytes: [UUID: Int64] = [:]
         var seriesLocalCount: [UUID: Int] = [:]
-        var seriesCloudCount: [UUID: Int] = [:]
+        var seriesSyncedOnlyCount: [UUID: Int] = [:]
         var totalVolumesBytes: Int64 = 0
 
         for vol in volumes {
-            if let path = vol.localPath, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-                let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
-                let sz = fileBytes(path: normalized)
-                if !countedPaths.contains(normalized) {
-                    countedPaths.insert(normalized)
-                    totalVolumesBytes += sz
+            if let info = resolveLocalInfo(vol) {
+                if !countedPaths.contains(info.path) {
+                    countedPaths.insert(info.path)
+                    totalVolumesBytes += info.bytes
                 }
-                seriesBytes[vol.seriesId, default: 0] += sz
+                seriesBytes[vol.seriesId, default: 0] += info.bytes
                 seriesLocalCount[vol.seriesId, default: 0] += 1
             } else {
-                seriesCloudCount[vol.seriesId, default: 0] += 1
+                seriesSyncedOnlyCount[vol.seriesId, default: 0] += 1
             }
         }
 
@@ -396,12 +399,17 @@ private enum StorageCalculator {
         let rows: [StorageRow] = seriesList.compactMap { s in
             let bytes = seriesBytes[s.id] ?? 0
             let local = seriesLocalCount[s.id] ?? 0
-            let cloud = seriesCloudCount[s.id] ?? 0
-            guard local > 0 || cloud > 0 else { return nil }
+            let syncedOnly = seriesSyncedOnlyCount[s.id] ?? 0
+            guard local > 0 || syncedOnly > 0 else { return nil }
             let cover = volumes.first(where: { $0.seriesId == s.id && ($0.thumbnailPath != nil || $0.coverPath != nil) })
-            let sub = cloud > 0
-                ? "\(local) locales · \(cloud) en la nube"
-                : (local == 1 ? "1 tomo local" : "\(local) tomos locales")
+            let sub: String
+            if syncedOnly > 0 && local > 0 {
+                sub = "\(local) locales · \(syncedOnly) sincronizados"
+            } else if syncedOnly > 0 {
+                sub = syncedOnly == 1 ? "1 sincronizado (sin archivo local)" : "\(syncedOnly) sincronizados (sin archivo local)"
+            } else {
+                sub = local == 1 ? "1 tomo local" : "\(local) tomos locales"
+            }
             return StorageRow(
                 id: s.id,
                 title: s.title,
@@ -476,7 +484,7 @@ public struct StorageSettingsView: View {
 
                         // Legend
                         VStack(alignment: .leading, spacing: 6) {
-                            legendRow(color: .red, title: "Tomos descargados", value: breakdown.volumesBytes)
+                            legendRow(color: .red, title: "Tomos locales", value: breakdown.volumesBytes)
                             legendRow(color: .orange, title: "Portadas y miniaturas", value: breakdown.coversBytes)
                             legendRow(color: .blue, title: "Base de datos e historial", value: breakdown.databaseAndOtherBytes)
                         }
@@ -487,7 +495,7 @@ public struct StorageSettingsView: View {
 
                 Section("Mangas por tamaño") {
                     if breakdown.seriesRows.isEmpty {
-                        Text("No hay tomos descargados localmente todavía.")
+                        Text("No hay tomos locales todavía.")
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(breakdown.seriesRows) { row in
@@ -506,7 +514,7 @@ public struct StorageSettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(row.bytes > 0 ? StorageCalculator.formatBytes(row.bytes) : "En la nube")
+                                Text(row.bytes > 0 ? StorageCalculator.formatBytes(row.bytes) : "Sincronizado")
                                     .font(.subheadline.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -548,7 +556,8 @@ public struct StorageSettingsView: View {
         breakdown = StorageCalculator.computeBreakdown(
             rootURL: appState.storageRootURL,
             seriesList: appState.seriesList,
-            volumes: appState.volumes
+            volumes: appState.volumes,
+            resolveLocalInfo: { appState.resolveLocalFileInfo(for: $0) }
         )
     }
 }
