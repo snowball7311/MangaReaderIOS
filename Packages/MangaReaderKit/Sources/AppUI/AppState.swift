@@ -641,9 +641,6 @@ public final class AppState {
                     await self?.syncWithGoogleDrive(force: false)
                 }
             }
-                    await self?.syncWithGoogleDrive(force: false)
-                }
-            }
         @unknown default:
             break
         }
