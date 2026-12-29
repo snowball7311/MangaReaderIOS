@@ -230,6 +230,7 @@ public final class AppState {
     public var autoOpenNextVolume: Bool = false
     public var pageTurnAnimationEnabled: Bool = true
     public var defaultDirection: ReadingDirection = .rtl
+    public var controlsAutoHideMs: Int = 3500
 
     // Sync & Network
     public var autoSyncOnCellular: Bool = false
@@ -602,6 +603,8 @@ public final class AppState {
                 autoSyncOnCellular = (entry.value == "true")
             case "autoOpenNextVolume":
                 autoOpenNextVolume = (entry.value == "true")
+            case "controlsAutoHideMs":
+                if let val = Int(entry.value) { controlsAutoHideMs = min(max(val, 0), 10000) }
             case "pageTurnAnimationEnabled":
                 pageTurnAnimationEnabled = (entry.value == "true")
             case "defaultDirection":

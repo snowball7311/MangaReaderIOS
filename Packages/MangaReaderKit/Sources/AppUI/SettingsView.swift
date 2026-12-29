@@ -129,6 +129,23 @@ public struct SettingsView: View {
                             appState.savePreference(key: "autoOpenNextVolume", value: String($0))
                         }
                     ))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Ocultar controles automáticamente")
+                            Spacer()
+                            Text(appState.controlsAutoHideMs == 0 ? "Nunca" : "\(appState.controlsAutoHideMs) ms")
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: Binding(
+                            get: { Double(appState.controlsAutoHideMs) },
+                            set: {
+                                let snapped = Int(($0 / 500).rounded()) * 500
+                                appState.controlsAutoHideMs = snapped
+                                appState.savePreference(key: "controlsAutoHideMs", value: String(snapped))
+                            }
+                        ), in: 0...10000, step: 500)
+                    }
                 }
 
                 // #8 Storage section (iOS "Espacio en iPhone" style)

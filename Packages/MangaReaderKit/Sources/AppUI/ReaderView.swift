@@ -44,6 +44,7 @@ public struct ReaderView: View {
     // Async tasks
     @State private var renderTask: Task<Void, Never>?
     @State private var progressDebounceTask: Task<Void, Never>?
+    @State private var controlsAutoHideTask: Task<Void, Never>?
 
     public init(volume: Volume, openingCover: UIImage?) {
         self.volume = volume
@@ -178,7 +179,34 @@ public struct ReaderView: View {
                 }
             }
             .onChange(of: isLandscape) { _, newLandscape in
+                let anchorPage = spreads.indices.contains(currentSpreadIndex)
+                    ? (spreads[currentSpreadIndex].pageIndices.first ?? currentProgress.lastPageIndex)
+                    : currentProgress.lastPageIndex
                 rebuildSpreads(doublePage: newLandscape)
+                if let remapped = spreads.firstIndex(where: { $0.pageIndices.contains(anchorPage) }) {
+                    currentSpreadIndex = remapped
+                } else {
+                    currentSpreadIndex = min(max(currentSpreadIndex, 0), max(spreads.count - 1, 0))
+                }
+                zoomScale = 1.0
+                lastZoomScale = 1.0
+                panOffset = .zero
+                lastPanOffset = .zero
+                renderTask?.cancel()
+                renderTask = Task { await renderCurrentSpread() }
+            }
+            .onChange(of: showControls) { _, visible in
+                controlsAutoHideTask?.cancel()
+                controlsAutoHideTask = nil
+                guard visible, appState.controlsAutoHideMs > 0 else { return }
+                let delayMs = appState.controlsAutoHideMs
+                controlsAutoHideTask = Task {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                        showControls = false
+                    }
+                }
             }
             .task {
                 direction = appState.seriesDirection(for: volume)
@@ -187,6 +215,7 @@ public struct ReaderView: View {
                 await openDocument(doublePage: isLandscape)
             }
             .onDisappear {
+                controlsAutoHideTask?.cancel()
                 renderTask?.cancel()
                 progressDebounceTask?.cancel()
                 guard loadError == nil, reader != nil else { return }
@@ -246,27 +275,28 @@ public struct ReaderView: View {
 
     @ViewBuilder
     private func pageSlot(image: UIImage?, pageIndex: Int?, badgeAlignment: Alignment) -> some View {
-        ZStack(alignment: badgeAlignment) {
+        ZStack {
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: fillScreen ? .fill : .fit)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: badgeAlignment) {
+                        if let pageIndex {
+                            Text("\(pageIndex + 1)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .padding(8)
+                        }
+                    }
                     .clipped()
             } else {
-                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            if let pageIndex {
-                Text("\(pageIndex + 1)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .padding(10)
+                Color.clear
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Floating Liquid Glass Controls
