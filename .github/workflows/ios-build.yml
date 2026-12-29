@@ -49,6 +49,12 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
+      - name: Upload xcodeproj artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangaReader-xcodeproj
+          path: MangaReader.xcodeproj
+
       - name: Select iOS Simulator destination
         id: sim
         run: |
