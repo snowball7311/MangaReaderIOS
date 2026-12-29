@@ -25,6 +25,12 @@ public struct ProfileMenuButton: View {
             }
 
             Button {
+                appState.openStarredPages()
+            } label: {
+                Label("Páginas destacadas", systemImage: "star.fill")
+            }
+
+            Button {
                 appState.openAccountSettings()
             } label: {
                 Label("Configuración de la cuenta", systemImage: "gearshape")
@@ -510,6 +516,89 @@ private struct VolumeUsageDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(item.subtitle)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - StarredPagesView (Synced Favorites)
+
+public struct StarredPagesView: View {
+    @Environment(AppState.self) private var appState
+
+    public init() {}
+
+    public var body: some View {
+        let items = appState.activeStarredPages
+
+        Group {
+            if items.isEmpty {
+                ContentUnavailableView(
+                    "Sin páginas destacadas",
+                    systemImage: "star",
+                    description: Text("Tocá la estrella mientras leés para guardar tus páginas favoritas y sincronizarlas entre tus dispositivos.")
+                )
+            } else {
+                List {
+                    ForEach(items, id: \.id) { item in
+                        let matchedVolume = appState.volumes.first(where: {
+                            (!item.fileHash.isEmpty && $0.fileHash.lowercased() == item.fileHash.lowercased())
+                            || $0.id.uuidString.lowercased() == item.volumeId.lowercased()
+                        })
+
+                        Button {
+                            if let matchedVolume {
+                                appState.openReader(for: matchedVolume)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "star.fill")
+                                    .foregroundStyle(.yellow)
+                                    .font(.title3)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.seriesTitle.isEmpty ? "Manga" : item.seriesTitle)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+
+                                    HStack(spacing: 6) {
+                                        if let lbl = item.volumeLabel, !lbl.isEmpty {
+                                            Text(lbl)
+                                        }
+                                        Text("Página \(item.pageIndex + 1)")
+                                    }
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+
+                                    Text(item.updatedAtUtc.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+
+                                Spacer()
+
+                                if matchedVolume == nil {
+                                    Text("Sincronizado")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .disabled(matchedVolume == nil)
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                if let matchedVolume {
+                                    appState.toggleStarredPage(volume: matchedVolume, pageIndex: item.pageIndex)
+                                }
+                            } label: {
+                                Label("Quitar", systemImage: "star.slash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Páginas destacadas")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

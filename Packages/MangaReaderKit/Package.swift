@@ -1,6 +1,20 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+#if os(Windows)
+private let grdbDependency: Package.Dependency = .package(path: "../Vendor/GRDB.swift")
+private let unrarKitDependency: Package.Dependency = .package(path: "../Vendor/UnrarKit")
+#else
+private let grdbDependency: Package.Dependency = .package(
+    url: "https://github.com/groue/GRDB.swift.git",
+    from: "7.12.1"
+)
+private let unrarKitDependency: Package.Dependency = .package(
+    url: "https://github.com/abbeycode/UnrarKit.git",
+    branch: "v2.11"
+)
+#endif
+
 let package = Package(
     name: "MangaReaderKit",
     defaultLocalization: "es",
@@ -16,18 +30,12 @@ let package = Package(
         .library(name: "AppUI", targets: ["AppUI"])
     ],
     dependencies: [
-        .package(
-            url: "https://github.com/groue/GRDB.swift.git",
-            from: "7.12.1"
-        ),
+        grdbDependency,
         .package(
             url: "https://github.com/weichsel/ZIPFoundation.git",
             from: "0.9.21"
         ),
-        .package(
-            url: "https://github.com/abbeycode/UnrarKit.git",
-            branch: "v2.11"
-        )
+        unrarKitDependency
     ],
     targets: [
         .target(

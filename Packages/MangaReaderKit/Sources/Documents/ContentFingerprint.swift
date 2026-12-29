@@ -105,7 +105,7 @@ public enum ContentFingerprint {
         var matched = 0
         var compared = 0
         for i in 0..<a.count {
-            guard let ha = UInt64(a[i], radix: 16), let hb = UInt64(b[i], radix: 16) else { continue }
+            guard let ha = UInt64(a[i], radix: 16), let hb = UInt64(b[i], radix: 16), ha != 0, hb != 0 else { continue }
             compared += 1
             if (ha ^ hb).nonzeroBitCount <= maxHammingDistancePerPage {
                 matched += 1

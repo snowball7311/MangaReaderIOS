@@ -153,13 +153,7 @@ public struct SettingsView: View {
                     NavigationLink {
                         StorageSettingsView()
                     } label: {
-                        HStack {
-                            Label("Espacio de MangaReader", systemImage: "internaldrive")
-                            Spacer()
-                            Text(StorageCalculator.formatBytes(StorageCalculator.quickTotalBytes(rootURL: appState.storageRootURL)))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
+                        Label("Espacio de almacenamiento", systemImage: "internaldrive")
                     }
                 }
 
@@ -333,9 +327,14 @@ private struct StorageRow: Identifiable {
     let subtitle: String
     let bytes: Int64
     let coverPath: String?
+    let color: Color
 }
 
 private enum StorageCalculator {
+    static let seriesPalette: [Color] = [
+        .red, .indigo, .teal, .green, .purple, .pink, .cyan, .mint, .brown, .yellow
+    ]
+
     static func directorySize(url: URL) -> Int64 {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
@@ -396,7 +395,7 @@ private enum StorageCalculator {
         let coversBytes = directorySize(url: coversDir) + directorySize(url: thumbsDir)
         let dbBytes = directorySize(url: profilesDir)
 
-        let rows: [StorageRow] = seriesList.compactMap { s in
+        let rawRows = seriesList.compactMap { s -> (id: UUID, title: String, subtitle: String, bytes: Int64, coverPath: String?)? in
             let bytes = seriesBytes[s.id] ?? 0
             let local = seriesLocalCount[s.id] ?? 0
             let syncedOnly = seriesSyncedOnlyCount[s.id] ?? 0
@@ -410,7 +409,7 @@ private enum StorageCalculator {
             } else {
                 sub = local == 1 ? "1 tomo local" : "\(local) tomos locales"
             }
-            return StorageRow(
+            return (
                 id: s.id,
                 title: s.title,
                 subtitle: sub,
@@ -419,6 +418,17 @@ private enum StorageCalculator {
             )
         }
         .sorted { $0.bytes > $1.bytes }
+
+        let rows: [StorageRow] = rawRows.enumerated().map { idx, item in
+            StorageRow(
+                id: item.id,
+                title: item.title,
+                subtitle: item.subtitle,
+                bytes: item.bytes,
+                coverPath: item.coverPath,
+                color: item.bytes > 0 ? seriesPalette[idx % seriesPalette.count] : Color.secondary.opacity(0.45)
+            )
+        }
 
         return StorageBreakdown(
             volumesBytes: totalVolumesBytes,
@@ -445,6 +455,8 @@ public struct StorageSettingsView: View {
     public var body: some View {
         List {
             if let breakdown {
+                let localRows = breakdown.seriesRows.filter { $0.bytes > 0 }
+
                 Section {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
@@ -456,24 +468,24 @@ public struct StorageSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
 
-                        // Multi-color segmented bar (matching iOS "Espacio en iPhone")
+                        // Multi-color segmented bar divided by manga folder + metadata
                         GeometryReader { geo in
                             let total = max(Double(breakdown.totalBytes), 1)
                             HStack(spacing: 2) {
-                                if breakdown.volumesBytes > 0 {
+                                ForEach(localRows) { row in
                                     RoundedRectangle(cornerRadius: 3)
-                                        .fill(Color.red)
-                                        .frame(width: max(geo.size.width * CGFloat(Double(breakdown.volumesBytes) / total), 6))
+                                        .fill(row.color)
+                                        .frame(width: max(geo.size.width * CGFloat(Double(row.bytes) / total), 6))
                                 }
                                 if breakdown.coversBytes > 0 {
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(Color.orange)
-                                        .frame(width: max(geo.size.width * CGFloat(Double(breakdown.coversBytes) / total), 6))
+                                        .frame(width: max(geo.size.width * CGFloat(Double(breakdown.coversBytes) / total), 4))
                                 }
                                 if breakdown.databaseAndOtherBytes > 0 {
                                     RoundedRectangle(cornerRadius: 3)
                                         .fill(Color.blue)
-                                        .frame(width: max(geo.size.width * CGFloat(Double(breakdown.databaseAndOtherBytes) / total), 6))
+                                        .frame(width: max(geo.size.width * CGFloat(Double(breakdown.databaseAndOtherBytes) / total), 4))
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -482,9 +494,11 @@ public struct StorageSettingsView: View {
                         .frame(height: 16)
                         .clipShape(RoundedRectangle(cornerRadius: 5))
 
-                        // Legend
+                        // Legend: one entry per local manga folder + covers + database & history
                         VStack(alignment: .leading, spacing: 6) {
-                            legendRow(color: .red, title: "Tomos locales", value: breakdown.volumesBytes)
+                            ForEach(localRows) { row in
+                                legendRow(color: row.color, title: row.title, value: row.bytes)
+                            }
                             legendRow(color: .orange, title: "Portadas y miniaturas", value: breakdown.coversBytes)
                             legendRow(color: .blue, title: "Base de datos e historial", value: breakdown.databaseAndOtherBytes)
                         }
@@ -506,9 +520,16 @@ public struct StorageSettingsView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        if row.bytes > 0 {
+                                            Circle()
+                                                .fill(row.color)
+                                                .frame(width: 7, height: 7)
+                                        }
+                                        Text(row.title)
+                                            .font(.subheadline.weight(.semibold))
+                                            .lineLimit(1)
+                                    }
                                     Text(row.subtitle)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)

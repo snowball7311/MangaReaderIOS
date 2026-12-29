@@ -42,8 +42,8 @@ public struct HomeView: View {
                     VStack(alignment: .leading, spacing: 26) {
                         let heroEntries = continueEntries.isEmpty ? appState.activeTop5 : continueEntries
                         if !heroEntries.isEmpty {
-                            let heroWidth = min(max(geometry.size.width * 0.82, 260), 390)
-                            let heroHeight = min(heroWidth * 1.48, max(geometry.size.height * 0.64, 380))
+                            let heroHeight = min(max(geometry.size.height * 0.56, 360), 460)
+                            let heroWidth = min(heroHeight * (2.0 / 3.0), max(geometry.size.width * 0.78, 240))
                             featuredHeroCarousel(entries: heroEntries, cardWidth: heroWidth, cardHeight: heroHeight)
                                 .opacity(appeared ? 1 : 0)
                                 .offset(y: appeared || reduceMotion ? 0 : 10)
@@ -138,20 +138,24 @@ public struct HomeView: View {
                         appState.openReader(for: entry.volume)
                     } label: {
                         ZStack(alignment: .bottomLeading) {
-                            CoverImageView(path: entry.volume.coverPath ?? entry.volume.thumbnailPath)
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: cardWidth, height: cardHeight)
-                                .clipped()
-                                .overlay(
-                                    LinearGradient(
-                                        stops: [
-                                            .init(color: .clear, location: 0.58),
-                                            .init(color: .black.opacity(0.86), location: 1.0)
-                                        ],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
+                            ZStack {
+                                Color(.secondarySystemBackground)
+
+                                CoverImageView(path: entry.volume.coverPath ?? entry.volume.thumbnailPath)
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(width: cardWidth, height: cardHeight)
+                            }
+                            .frame(width: cardWidth, height: cardHeight)
+                            .overlay(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.72),
+                                        .init(color: .black.opacity(0.62), location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
                                 )
+                            )
 
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(entryDisplayTitle(entry))
@@ -168,7 +172,7 @@ public struct HomeView: View {
                         }
                         .frame(width: cardWidth, height: cardHeight)
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .shadow(color: .black.opacity(0.24), radius: 14, x: 0, y: 8)
+                        .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 6)
                     }
                     .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
                     .contextMenu {
@@ -186,7 +190,6 @@ public struct HomeView: View {
                     .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                         content
                             .scaleEffect(allowScale ? (phase.isIdentity ? 1.0 : 0.96) : 1.0)
-                            .opacity(phase.isIdentity ? 1.0 : 0.88)
                     }
                 }
             }
@@ -251,6 +254,18 @@ public struct HomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(CoverCardPressStyle(reduceMotion: reduceMotion))
+        .contextMenu {
+            Button {
+                appState.openReader(for: entry.volume)
+            } label: {
+                Label("Leer", systemImage: "book.open")
+            }
+            Button {
+                appState.dismissFromContinueReading(entry.volume.id)
+            } label: {
+                Label("Quitar de lectura activa", systemImage: "minus.circle")
+            }
+        }
     }
 
     private func entryDisplayTitle(_ entry: ActiveReadingEntry) -> String {
@@ -619,11 +634,20 @@ public struct LibraryView: View {
         .navigationTitle("Biblioteca")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    ImportView()
+                } label: {
+                    Image(systemName: "square.and.arrow.down")
+                }
+                .accessibilityLabel("Importar mangas")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showNewCollectionAlert = true
                 } label: {
                     Image(systemName: "folder.badge.plus")
                 }
+                .accessibilityLabel("Nueva carpeta")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 ProfileMenuButton()

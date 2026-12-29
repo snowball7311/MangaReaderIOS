@@ -31,6 +31,7 @@ public struct RootShellView: View {
                                 switch route {
                                 case .profile: ProfileView()
                                 case .stats: StatsView()
+                                case .starredPages: StarredPagesView()
                                 }
                             }
                     }
@@ -39,12 +40,6 @@ public struct RootShellView: View {
                 Tab("Librería", systemImage: "square.stack.3d.up.fill", value: .library) {
                     NavigationStack {
                         LibraryView()
-                    }
-                }
-
-                Tab("Importar", systemImage: "square.and.arrow.down", value: .importFiles) {
-                    NavigationStack {
-                        ImportView()
                     }
                 }
 
@@ -65,7 +60,11 @@ public struct RootShellView: View {
             if let volume = appState.activeReaderVolume {
                 ReaderView(volume: volume, openingCover: appState.activeReaderOpeningCover)
                     .environment(appState)
-                    .transition(.opacity)
+                    .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                    .transition(.asymmetric(
+                        insertion: .opacity,
+                        removal: .opacity.combined(with: .scale(scale: 0.96))
+                    ))
                     .zIndex(10)
             }
         }

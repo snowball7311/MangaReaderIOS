@@ -52,6 +52,7 @@ public enum RootTab: Hashable, Sendable {
 public enum HomeRoute: Hashable, Sendable {
     case profile
     case stats
+    case starredPages
 }
 
 public enum AppThemeMode: String, CaseIterable, Identifiable, Sendable {
@@ -258,6 +259,7 @@ public final class AppState {
         bySeries: [],
         recentSessions: []
     )
+    public var starredPages: [SyncStarredPageDTO] = []
 
     // UI Status
     public var isLoading: Bool = false
@@ -363,6 +365,126 @@ public final class AppState {
             dismissedActiveVolumeIds.map(\.uuidString),
             forKey: "mangareader.dismissedActiveVolumeIds"
         )
+    }
+
+    // MARK: - Starred Pages (Cloud Synced)
+
+    public var activeStarredPages: [SyncStarredPageDTO] {
+        starredPages
+            .filter { $0.deletedAtUtc == nil }
+            .sorted { $0.updatedAtUtc > $1.updatedAtUtc }
+    }
+
+    nonisolated private static func starredPagesStorageKey(for profileId: String) -> String {
+        "mangareader.starredPages.\(profileId.lowercased())"
+    }
+
+    nonisolated private static func loadStarredPages(for profileId: String) -> [SyncStarredPageDTO] {
+        guard let data = UserDefaults.standard.data(forKey: starredPagesStorageKey(for: profileId)) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([SyncStarredPageDTO].self, from: data)) ?? []
+    }
+
+    nonisolated private static func saveStarredPages(_ items: [SyncStarredPageDTO], for profileId: String) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(items) {
+            UserDefaults.standard.set(data, forKey: starredPagesStorageKey(for: profileId))
+        }
+    }
+
+    private func starredKey(volume: Volume, pageIndex: Int) -> String {
+        let volKey: String
+        if !volume.contentHash.isEmpty {
+            volKey = "c:\(volume.contentHash.lowercased())"
+        } else if !volume.fileHash.isEmpty {
+            volKey = "f:\(volume.fileHash.lowercased())"
+        } else {
+            volKey = "id:\(volume.id.uuidString.lowercased())"
+        }
+        return "\(volKey)#p\(pageIndex)"
+    }
+
+    private func starredKey(for item: SyncStarredPageDTO) -> String {
+        let volKey: String
+        if let ch = item.contentHash, !ch.isEmpty {
+            volKey = "c:\(ch.lowercased())"
+        } else if !item.fileHash.isEmpty {
+            volKey = "f:\(item.fileHash.lowercased())"
+        } else {
+            volKey = "id:\(item.volumeId.lowercased())"
+        }
+        return "\(volKey)#p\(item.pageIndex)"
+    }
+
+    public func loadStarredPages() {
+        guard let pid = currentProfile?.id.uuidString else {
+            starredPages = []
+            return
+        }
+        starredPages = Self.loadStarredPages(for: pid)
+    }
+
+    public func isPageStarred(volume: Volume, pageIndex: Int) -> Bool {
+        let key = starredKey(volume: volume, pageIndex: pageIndex)
+        return starredPages.contains { starredKey(for: $0) == key && $0.deletedAtUtc == nil }
+    }
+
+    public func toggleStarredPage(volume: Volume, pageIndex: Int) {
+        HapticManager.light(enabled: hapticsEnabled)
+        let key = starredKey(volume: volume, pageIndex: pageIndex)
+        let now = Date()
+        let deviceId = localDeviceId()
+
+        if let idx = starredPages.firstIndex(where: { starredKey(for: $0) == key }) {
+            let existing = starredPages[idx]
+            let newDeleted: Date? = (existing.deletedAtUtc == nil) ? now : nil
+            starredPages[idx] = SyncStarredPageDTO(
+                id: existing.id,
+                volumeId: volume.id.uuidString.lowercased(),
+                fileHash: volume.fileHash.lowercased(),
+                contentHash: volume.contentHash.isEmpty ? nil : volume.contentHash.lowercased(),
+                seriesTitle: seriesTitle(for: volume),
+                volumeLabel: volume.volumeLabel ?? volume.title,
+                pageIndex: pageIndex,
+                createdAtUtc: existing.createdAtUtc,
+                updatedAtUtc: now,
+                deletedAtUtc: newDeleted,
+                lastModifiedByDeviceId: deviceId,
+                syncVersion: existing.syncVersion + 1
+            )
+        } else {
+            starredPages.append(
+                SyncStarredPageDTO(
+                    id: UUID().uuidString.lowercased(),
+                    volumeId: volume.id.uuidString.lowercased(),
+                    fileHash: volume.fileHash.lowercased(),
+                    contentHash: volume.contentHash.isEmpty ? nil : volume.contentHash.lowercased(),
+                    seriesTitle: seriesTitle(for: volume),
+                    volumeLabel: volume.volumeLabel ?? volume.title,
+                    pageIndex: pageIndex,
+                    createdAtUtc: now,
+                    updatedAtUtc: now,
+                    deletedAtUtc: nil,
+                    lastModifiedByDeviceId: deviceId,
+                    syncVersion: 1
+                )
+            )
+        }
+
+        if let pid = currentProfile?.id.uuidString {
+            Self.saveStarredPages(starredPages, for: pid)
+        }
+        if currentProfile?.provider == .google {
+            markPendingSync()
+            Task { await syncWithGoogleDrive(force: false) }
+        }
+    }
+
+    public func openStarredPages() {
+        selectedTab = .home
+        homePath = [.starredPages]
     }
 
     public func bootstrap() async {
@@ -586,7 +708,8 @@ public final class AppState {
             progressByVolumeId = progressMap
 
             activeTop5 = try await progressRepo.fetchActiveTop(limit: 5)
-            statsSummary = try await statsRepo.fetchSummary(recentSessionsLimit: 25)
+            statsSummary = try await statsRepo.fetchSummary(recentSessionsLimit: 100_000)
+            loadStarredPages()
         } catch {
             await LocalErrorLogger.shared.log(error.localizedDescription, context: "AppState.refreshAll")
             errorAlertMessage = "No se pudieron actualizar los datos: \(error.localizedDescription)"
@@ -837,13 +960,14 @@ public final class AppState {
         defer { isSyncing = false }
 
         let deviceId = localDeviceId()
+        let profileId = currentProfile?.id.uuidString ?? "guest"
         let service = GoogleDriveSyncService(
             accessTokenProvider: { await authService.validAccessToken() },
             localSnapshotProvider: {
-                try await Self.buildSyncSnapshot(from: pool, deviceId: deviceId)
+                try await Self.buildSyncSnapshot(from: pool, deviceId: deviceId, profileId: profileId)
             },
             applyMergedSnapshot: { merged in
-                try await Self.applyMergedSnapshot(merged, to: pool)
+                try await Self.applyMergedSnapshot(merged, to: pool, profileId: profileId)
             }
         )
 
@@ -860,7 +984,7 @@ public final class AppState {
         }
     }
 
-    private static func buildSyncSnapshot(from pool: DatabasePool, deviceId: String) async throws -> SyncPayloadV1 {
+    private static func buildSyncSnapshot(from pool: DatabasePool, deviceId: String, profileId: String) async throws -> SyncPayloadV1 {
         try await pool.read { db in
             let colRows = try Row.fetchAll(db, sql: "SELECT * FROM Collections")
             let collections: [SyncCollectionDTO] = colRows.compactMap { row in
@@ -987,12 +1111,14 @@ public final class AppState {
                 series: series,
                 volumes: volumes,
                 progress: progress,
-                sessions: sessions
+                sessions: sessions,
+                starredPages: Self.loadStarredPages(for: profileId)
             )
         }
     }
 
-    private static func applyMergedSnapshot(_ merged: SyncPayloadV1, to pool: DatabasePool) async throws {
+    private static func applyMergedSnapshot(_ merged: SyncPayloadV1, to pool: DatabasePool, profileId: String) async throws {
+        Self.saveStarredPages(merged.starredPages, for: profileId)
         try await pool.write { db in
             for c in merged.collections {
                 try db.execute(sql: """

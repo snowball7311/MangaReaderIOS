@@ -43,6 +43,13 @@ struct DocumentsPhase4Tests {
 
         #expect(try FileHasher.sha256Hex(fileURL: f1) == FileHasher.sha256Hex(fileURL: f2))
     }
+
+    @Test("ContentFingerprint ignora dHash cero para evitar falsos positivos de páginas sólidas")
+    func ignoresZeroDHash() {
+        let a = ["0000000000000000", "0000000000000000"]
+        let b = ["0000000000000000", "0000000000000000"]
+        #expect(ContentFingerprint.computeSimilarityRatio(a, b) == 0.0)
+    }
 }
 
 @Suite("Profiles Isolation & Safe Legacy Migration")

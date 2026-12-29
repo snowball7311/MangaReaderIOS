@@ -330,6 +330,19 @@ public struct ReaderView: View {
                     Spacer()
 
                     Button {
+                        let currentIdx = currentProgress.lastPageIndex
+                        appState.toggleStarredPage(volume: volume, pageIndex: currentIdx)
+                    } label: {
+                        let starred = appState.isPageStarred(volume: volume, pageIndex: currentProgress.lastPageIndex)
+                        Image(systemName: starred ? "star.fill" : "star")
+                            .foregroundStyle(starred ? .yellow : .primary)
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.glass)
+                    .glassEffectID("star", in: glassNamespace)
+                    .accessibilityLabel("Destacar página")
+
+                    Button {
                         direction = (direction == .rtl) ? .ltr : .rtl
                         rebuildSpreads(doublePage: isLandscape)
                     } label: {

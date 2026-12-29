@@ -5,6 +5,49 @@ import Foundation
 // Matches Windows MangaReader: lowercase UUIDs, lowercase SHA-256 fileHash,
 // ISO-8601 UTC dates, string enums ("RTL"/"LTR", "CBZ"/"CBR"/"PDF"/"UNKNOWN").
 
+public struct SyncStarredPageDTO: Codable, Sendable, Equatable {
+    public let id: String
+    public let volumeId: String
+    public let fileHash: String
+    public let contentHash: String?
+    public let seriesTitle: String
+    public let volumeLabel: String?
+    public let pageIndex: Int
+    public let createdAtUtc: Date
+    public let updatedAtUtc: Date
+    public let deletedAtUtc: Date?
+    public let lastModifiedByDeviceId: String
+    public let syncVersion: Int
+
+    public init(
+        id: String,
+        volumeId: String,
+        fileHash: String,
+        contentHash: String? = nil,
+        seriesTitle: String,
+        volumeLabel: String? = nil,
+        pageIndex: Int,
+        createdAtUtc: Date = Date(),
+        updatedAtUtc: Date = Date(),
+        deletedAtUtc: Date? = nil,
+        lastModifiedByDeviceId: String = "",
+        syncVersion: Int = 1
+    ) {
+        self.id = id.lowercased()
+        self.volumeId = volumeId.lowercased()
+        self.fileHash = fileHash.lowercased()
+        self.contentHash = contentHash?.isEmpty == false ? contentHash?.lowercased() : nil
+        self.seriesTitle = seriesTitle
+        self.volumeLabel = volumeLabel
+        self.pageIndex = pageIndex
+        self.createdAtUtc = createdAtUtc
+        self.updatedAtUtc = updatedAtUtc
+        self.deletedAtUtc = deletedAtUtc
+        self.lastModifiedByDeviceId = lastModifiedByDeviceId
+        self.syncVersion = syncVersion
+    }
+}
+
 public struct SyncPayloadV1: Codable, Sendable, Equatable {
     public let schemaVersion: Int
     public let deviceId: String
@@ -14,6 +57,7 @@ public struct SyncPayloadV1: Codable, Sendable, Equatable {
     public let volumes: [SyncVolumeDTO]
     public let progress: [SyncReadingProgressDTO]
     public let sessions: [SyncReadingSessionDTO]
+    public let starredPages: [SyncStarredPageDTO]
 
     public init(
         schemaVersion: Int = 1,
@@ -23,7 +67,8 @@ public struct SyncPayloadV1: Codable, Sendable, Equatable {
         series: [SyncSeriesDTO],
         volumes: [SyncVolumeDTO],
         progress: [SyncReadingProgressDTO],
-        sessions: [SyncReadingSessionDTO]
+        sessions: [SyncReadingSessionDTO],
+        starredPages: [SyncStarredPageDTO] = []
     ) {
         self.schemaVersion = schemaVersion
         self.deviceId = deviceId
@@ -33,6 +78,20 @@ public struct SyncPayloadV1: Codable, Sendable, Equatable {
         self.volumes = volumes
         self.progress = progress
         self.sessions = sessions
+        self.starredPages = starredPages
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        self.generatedAtUtc = try c.decodeIfPresent(Date.self, forKey: .generatedAtUtc) ?? Date()
+        self.collections = try c.decodeIfPresent([SyncCollectionDTO].self, forKey: .collections) ?? []
+        self.series = try c.decodeIfPresent([SyncSeriesDTO].self, forKey: .series) ?? []
+        self.volumes = try c.decodeIfPresent([SyncVolumeDTO].self, forKey: .volumes) ?? []
+        self.progress = try c.decodeIfPresent([SyncReadingProgressDTO].self, forKey: .progress) ?? []
+        self.sessions = try c.decodeIfPresent([SyncReadingSessionDTO].self, forKey: .sessions) ?? []
+        self.starredPages = try c.decodeIfPresent([SyncStarredPageDTO].self, forKey: .starredPages) ?? []
     }
 }
 
@@ -209,7 +268,18 @@ public enum SyncMergeEngine {
                 if !$0.fileHash.isEmpty { return "f:\($0.fileHash.lowercased())" }
                 return "id:\($0.volumeId.lowercased())"
             }, updated: \.updatedAtUtc),
-            sessions: mergeSessions(local.sessions, remote.sessions)
+            sessions: mergeSessions(local.sessions, remote.sessions),
+            starredPages: mergeByKey(local.starredPages, remote.starredPages, key: {
+                let volKey: String
+                if let ch = $0.contentHash, !ch.isEmpty {
+                    volKey = "c:\(ch.lowercased())"
+                } else if !$0.fileHash.isEmpty {
+                    volKey = "f:\($0.fileHash.lowercased())"
+                } else {
+                    volKey = "id:\($0.volumeId.lowercased())"
+                }
+                return "\(volKey)#p\($0.pageIndex)"
+            }, updated: \.updatedAtUtc)
         )
     }
 
